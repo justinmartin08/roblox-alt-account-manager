@@ -21,8 +21,12 @@
     --err: #f87171;
     --skip: #71717a;
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --spring: linear(0, 0.009, 0.035 2.4%, 0.135 5.3%, 0.45 12.2%, 0.728 19.6%, 0.896 27.4%, 0.975 35.6%, 1.007 44.5%, 1.014 53.5%, 1.009 64.5%, 1.002 79%, 1);
+    --spring-snappy: linear(0, 0.015, 0.058 2.8%, 0.215 6.8%, 0.62 15.5%, 0.875 25%, 0.985 36.5%, 1.018 48%, 1.011 63%, 1.002 80%, 1);
     --dur-fast: 220ms;
     --dur-med: 320ms;
+    --dur-spring: 360ms;
+    --dur-snappy: 240ms;
     --press-scale: 0.97;
     --hover-lift: -1px;
   }
@@ -38,7 +42,10 @@
     user-select: none;
   }
   @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after {
+    *, *::before, *::after,
+    ::view-transition-group(*),
+    ::view-transition-old(*),
+    ::view-transition-new(*) {
       transition-duration: 0.01ms !important;
       animation-duration: 0.01ms !important;
     }
@@ -88,7 +95,11 @@
     justify-content: center;
     border-radius: 6px;
     cursor: pointer;
-    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+    touch-action: manipulation;
+    transition:
+      background var(--dur-fast) var(--ease),
+      color var(--dur-fast) var(--ease),
+      transform var(--dur-snappy) var(--spring-snappy);
   }
   .win-btn:hover { background: #222227; color: var(--text); transform: translateY(var(--hover-lift)); }
   .win-btn:active { transform: scale(var(--press-scale)); }
@@ -202,10 +213,11 @@
     gap: 6px;
     cursor: pointer;
     white-space: nowrap;
+    touch-action: manipulation;
     transition:
       background var(--dur-fast) var(--ease),
       border-color var(--dur-fast) var(--ease),
-      transform var(--dur-fast) var(--ease),
+      transform var(--dur-snappy) var(--spring-snappy),
       box-shadow var(--dur-fast) var(--ease),
       opacity var(--dur-fast) var(--ease);
   }
@@ -277,7 +289,7 @@
     pointer-events: none;
     opacity: 0;
     transition:
-      transform var(--dur-fast) var(--ease),
+      transform var(--dur-snappy) var(--spring-snappy),
       height var(--dur-fast) var(--ease),
       opacity var(--dur-fast) var(--ease);
     z-index: 0;
@@ -348,6 +360,7 @@
     font-family: inherit;
     font-size: 12.5px;
     color: var(--text);
+    touch-action: manipulation;
     transition: opacity var(--dur-fast) var(--ease);
   }
   .toggle-wrap:disabled { opacity: 0.48; cursor: not-allowed; }
@@ -378,7 +391,7 @@
     top: 3px;
     left: 3px;
     background: #d4d4d8;
-    transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+    transition: transform var(--dur-snappy) var(--spring-snappy), background var(--dur-fast) var(--ease);
   }
   .toggle-wrap.on .pill { background: #ffffff; }
   .toggle-wrap.on .pill::after { transform: translateX(15px); background: #0c0c0e; }
@@ -489,7 +502,7 @@
     padding: 14px;
     overscroll-behavior: contain;
     transform: translateX(100%);
-    transition: transform var(--dur-med) var(--ease);
+    transition: transform var(--dur-spring) var(--spring);
     box-shadow: -16px 0 40px rgba(0, 0, 0, 0.55);
   }
   .drawer-backdrop.open .drawer { transform: translateX(0); }
@@ -515,7 +528,11 @@
     color: var(--muted);
     font-size: 11.5px;
     cursor: pointer;
-    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+    touch-action: manipulation;
+    transition:
+      background var(--dur-fast) var(--ease),
+      color var(--dur-fast) var(--ease),
+      transform var(--dur-snappy) var(--spring-snappy);
   }
   .chip:hover { color: var(--text); transform: translateY(var(--hover-lift)); }
   .chip:active { transform: scale(var(--press-scale)); }
@@ -601,10 +618,32 @@
     padding: 16px;
     overscroll-behavior: contain;
     box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
-    transform: translateY(8px) scale(0.97);
-    transition: transform var(--dur-med) var(--ease);
+    transform-origin: center;
+    transform: translateY(10px) scale(0.965);
+    transition: transform var(--dur-spring) var(--spring);
   }
   .modal-backdrop.open .modal { transform: translateY(0) scale(1); }
+
+  /* Scoped View Transitions & Tabular Figures */
+  ::view-transition-group(workflow-log) {
+    animation-duration: var(--dur-spring);
+    animation-timing-function: var(--spring);
+  }
+  ::view-transition-old(workflow-log),
+  ::view-transition-new(workflow-log) {
+    height: 100%;
+    width: 100%;
+  }
+  ::view-transition-old(friends-list),
+  ::view-transition-new(friends-list) {
+    animation-duration: 180ms;
+    animation-timing-function: var(--ease);
+  }
+  html.vt-scoped::view-transition-old(root),
+  html.vt-scoped::view-transition-new(root) {
+    animation: none;
+  }
+  #accounts-count, #friends-count, .log-box { font-variant-numeric: tabular-nums; }
   .modal h3 { font-size: 14px; font-weight: 600; margin-bottom: 12px; }
   .modal p { font-size: 12.5px; color: var(--muted); line-height: 1.45; margin-bottom: 14px; white-space: pre-line; }
   .modal-field { margin-bottom: 10px; }
@@ -918,10 +957,14 @@ const state = {
   selected_friend_id: null,
 };
 
-/* "Snappy Pop" Procedural Web Audio API SFX */
+/* Warm Tactile Web Audio API SFX Engine */
 const sfx = (() => {
   let ctx = null;
+  let busIn = null;
+  let noiseBuf = null;
   let lastHover = 0;
+  let lastStep = 0;
+  let lastError = 0;
 
   function ensureCtx() {
     if (!state.sfx_enabled) return null;
@@ -929,6 +972,30 @@ const sfx = (() => {
       const Ctor = window.AudioContext || window.webkitAudioContext;
       if (!Ctor) return null;
       ctx = new Ctor();
+      const busFilter = ctx.createBiquadFilter();
+      busFilter.type = "lowpass";
+      busFilter.frequency.value = 3400;
+      busFilter.Q.value = 0.7;
+
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -18;
+      comp.knee.value = 12;
+      comp.ratio.value = 4;
+      comp.attack.value = 0.003;
+      comp.release.value = 0.08;
+
+      const master = ctx.createGain();
+      master.gain.value = 0.85;
+
+      busFilter.connect(comp);
+      comp.connect(master);
+      master.connect(ctx.destination);
+      busIn = busFilter;
+
+      const len = Math.max(1, Math.floor(ctx.sampleRate * 0.06));
+      noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const ch = noiseBuf.getChannelData(0);
+      for (let i = 0; i < len; i++) ch[i] = Math.random() * 2 - 1;
     }
     if (ctx.state === "suspended") {
       ctx.resume().catch(() => {});
@@ -936,49 +1003,55 @@ const sfx = (() => {
     return ctx;
   }
 
-  function tone(fStart, fEnd, ms, vol = 0.055, delayMs = 0) {
+  function voice({ type = "triangle", f0, f1 = f0, ms, vol = 0.045, delayMs = 0, attackMs = 3, filterHz = 2400 }) {
     const c = ensureCtx();
-    if (!c) return;
+    if (!c || !busIn) return;
     const t0 = c.currentTime + delayMs / 1000;
     const dur = ms / 1000;
+    const atk = Math.min(dur * 0.45, Math.max(0.002, attackMs / 1000));
     const osc = c.createOscillator();
+    const lp = c.createBiquadFilter();
     const gain = c.createGain();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(fStart, t0);
-    if (fEnd !== fStart) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(20, fEnd), t0 + dur);
+
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(20, f0), t0);
+    if (f1 !== f0) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur);
     }
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(filterHz, t0);
+    lp.Q.value = 0.7;
+
     gain.gain.setValueAtTime(0.0001, t0);
-    gain.gain.exponentialRampToValueAtTime(vol, t0 + 0.004);
+    gain.gain.exponentialRampToValueAtTime(vol, t0 + atk);
     gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    osc.connect(gain);
-    gain.connect(c.destination);
+
+    osc.connect(lp);
+    lp.connect(gain);
+    gain.connect(busIn);
     osc.start(t0);
-    osc.stop(t0 + dur + 0.01);
+    osc.stop(t0 + dur + 0.015);
   }
 
-  function noise(ms, freq = 2000, q = 2, vol = 0.05) {
+  function tick({ ms = 10, freq = 1900, q = 2.2, vol = 0.036, delayMs = 0 }) {
     const c = ensureCtx();
-    if (!c) return;
-    const dur = ms / 1000;
-    const len = Math.max(1, Math.floor(c.sampleRate * dur));
-    const buf = c.createBuffer(1, len, c.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    if (!c || !busIn || !noiseBuf) return;
+    const t0 = c.currentTime + delayMs / 1000;
+    const dur = Math.min(noiseBuf.duration, ms / 1000);
     const src = c.createBufferSource();
-    src.buffer = buf;
-    const filter = c.createBiquadFilter();
-    filter.type = "bandpass";
-    filter.frequency.value = freq;
-    filter.Q.value = q;
+    src.buffer = noiseBuf;
+    const bp = c.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(freq, t0);
+    bp.Q.value = q;
     const gain = c.createGain();
-    const t0 = c.currentTime;
     gain.gain.setValueAtTime(vol, t0);
     gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(c.destination);
-    src.start(t0);
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(busIn);
+    src.start(t0, 0, dur);
   }
 
   return {
@@ -988,27 +1061,64 @@ const sfx = (() => {
     hover() {
       if (!state.sfx_enabled || !ctx || ctx.state !== "running") return;
       const now = performance.now();
-      if (now - lastHover < 45) return;
+      if (now - lastHover < 55) return;
       lastHover = now;
-      tone(920, 1180, 16, 0.018);
+      const jitter = 0.96 + Math.random() * 0.08;
+      voice({ type: "sine", f0: 680 * jitter, f1: 820 * jitter, ms: 14, vol: 0.012, attackMs: 2, filterHz: 1800 });
     },
     click() {
       if (!state.sfx_enabled) return;
-      noise(12, 2000, 2, 0.05);
-      tone(500, 780, 28, 0.06);
+      tick({ ms: 10, freq: 1900, q: 2.4, vol: 0.038 });
+      voice({ type: "triangle", f0: 320, f1: 520, ms: 26, vol: 0.048, filterHz: 2200 });
     },
-    toggleOn() { tone(440, 880, 55, 0.06); },
-    toggleOff() { tone(700, 340, 55, 0.055); },
+    toggleOn() {
+      if (!state.sfx_enabled) return;
+      voice({ type: "triangle", f0: 392, f1: 622, ms: 52, vol: 0.05, filterHz: 2400 });
+      voice({ type: "sine", f0: 784, f1: 784, ms: 40, vol: 0.028, delayMs: 14, filterHz: 2800 });
+    },
+    toggleOff() {
+      if (!state.sfx_enabled) return;
+      voice({ type: "triangle", f0: 520, f1: 280, ms: 52, vol: 0.048, filterHz: 1800 });
+    },
     success() {
-      tone(587, 784, 60, 0.055, 0);
-      tone(880, 1174, 90, 0.055, 55);
+      if (!state.sfx_enabled) return;
+      voice({ type: "triangle", f0: 523, f1: 659, ms: 65, vol: 0.045, filterHz: 2800 });
+      voice({ type: "sine", f0: 784, f1: 1046, ms: 95, vol: 0.045, delayMs: 52, filterHz: 3000 });
     },
     launch() {
-      tone(523, 523, 70, 0.06, 0);
-      tone(659, 659, 70, 0.06, 50);
-      tone(1046, 1046, 160, 0.06, 100);
+      if (!state.sfx_enabled) return;
+      voice({ type: "triangle", f0: 523, f1: 523, ms: 70, vol: 0.048, filterHz: 2800 });
+      voice({ type: "triangle", f0: 659, f1: 659, ms: 70, vol: 0.046, delayMs: 50, filterHz: 3000 });
+      voice({ type: "sine", f0: 1046, f1: 1046, ms: 150, vol: 0.045, delayMs: 100, filterHz: 3000 });
     },
-    remove() { tone(360, 140, 80, 0.065); },
+    remove() {
+      if (!state.sfx_enabled) return;
+      voice({ type: "triangle", f0: 290, f1: 125, ms: 78, vol: 0.055, filterHz: 1400 });
+    },
+    error() {
+      if (!state.sfx_enabled) return;
+      const now = performance.now();
+      if (now - lastError < 140) return;
+      lastError = now;
+      voice({ type: "triangle", f0: 220, f1: 165, ms: 65, vol: 0.05, filterHz: 1100 });
+      voice({ type: "triangle", f0: 165, f1: 130, ms: 85, vol: 0.05, delayMs: 65, filterHz: 1000 });
+    },
+    drawer(opening) {
+      if (!state.sfx_enabled) return;
+      tick({ ms: 38, freq: opening ? 1200 : 850, q: 1.1, vol: 0.025 });
+      voice({ type: "sine", f0: opening ? 260 : 360, f1: opening ? 380 : 240, ms: 60, vol: 0.028, filterHz: 1400 });
+    },
+    expand(expanding) {
+      if (!state.sfx_enabled) return;
+      voice({ type: "triangle", f0: expanding ? 420 : 580, f1: expanding ? 660 : 360, ms: 55, vol: 0.036, filterHz: 2200 });
+    },
+    step() {
+      if (!state.sfx_enabled) return;
+      const now = performance.now();
+      if (now - lastStep < 120) return;
+      lastStep = now;
+      voice({ type: "sine", f0: 640, f1: 720, ms: 20, vol: 0.022, attackMs: 2, filterHz: 2000 });
+    },
   };
 })();
 
@@ -1083,6 +1193,43 @@ function renderLogFullscreenButton() {
   btn.title = on ? "Exit fullscreen log (Esc)" : "Expand fullscreen log";
 }
 
+let vtSeq = 0;
+const prefersReducedMotion = () => Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+
+function clearViewTransitionTargets(targets, seq) {
+  if (seq === vtSeq) document.documentElement.classList.remove("vt-scoped");
+  for (const [el] of targets) {
+    if (el && el.dataset.vtSeq === String(seq)) {
+      el.style.viewTransitionName = "";
+      delete el.dataset.vtSeq;
+    }
+  }
+}
+
+function withViewTransition(targets, updateFn) {
+  if (typeof document.startViewTransition !== "function" || prefersReducedMotion() || state.log_dragging) {
+    updateFn();
+    return Promise.resolve();
+  }
+  const mySeq = ++vtSeq;
+  for (const [el, name] of targets) {
+    if (!el) continue;
+    el.style.viewTransitionName = name;
+    el.dataset.vtSeq = String(mySeq);
+  }
+  document.documentElement.classList.add("vt-scoped");
+  try {
+    const vt = document.startViewTransition(() => updateFn());
+    return Promise.resolve(vt.finished)
+      .catch(() => {})
+      .finally(() => clearViewTransitionTargets(targets, mySeq));
+  } catch (_) {
+    clearViewTransitionTargets(targets, mySeq);
+    updateFn();
+    return Promise.resolve();
+  }
+}
+
 function setLogFullscreen(on, { restoreFocus = false } = {}) {
   const next = Boolean(on);
   if (next === state.log_fullscreen) return;
@@ -1091,14 +1238,15 @@ function setLogFullscreen(on, { restoreFocus = false } = {}) {
   const wasAtBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) <= 24;
   const prevTop = box.scrollTop;
 
-  state.log_fullscreen = next;
-  card.classList.toggle("fullscreen", next);
-  renderLogFullscreenButton();
-  if (next) sfx.toggleOn(); else sfx.toggleOff();
-
-  requestAnimationFrame(() => {
-    box.scrollTop = wasAtBottom ? box.scrollHeight : prevTop;
+  sfx.expand(next);
+  withViewTransition([[card, "workflow-log"]], () => {
+    state.log_fullscreen = next;
+    card.classList.toggle("fullscreen", next);
+    renderLogFullscreenButton();
     if (!next) applyLogHeight(getCurrentLogHeight(), false);
+    box.scrollTop = wasAtBottom ? box.scrollHeight : prevTop;
+  }).then(() => {
+    box.scrollTop = wasAtBottom ? box.scrollHeight : prevTop;
     if (restoreFocus) {
       const btn = document.getElementById("btn-log-fullscreen");
       if (btn) btn.focus();
@@ -1149,7 +1297,7 @@ function setBusy(busy) {
 }
 
 function updateRowHighlight(container, rowClass, selectedEl) {
-  let bar = container.querySelector(".row-highlight");
+  let bar = container.querySelector(":scope > .row-highlight");
   if (!bar) {
     bar = document.createElement("div");
     bar.className = "row-highlight";
@@ -1157,11 +1305,77 @@ function updateRowHighlight(container, rowClass, selectedEl) {
   }
   if (!selectedEl) {
     bar.style.opacity = "0";
+    bar.dataset.shown = "0";
     return;
   }
-  bar.style.height = `${selectedEl.offsetHeight}px`;
-  bar.style.transform = `translateY(${selectedEl.offsetTop}px)`;
+  const h = `${selectedEl.offsetHeight}px`;
+  const tf = `translateY(${selectedEl.offsetTop}px)`;
+  if (bar.dataset.shown !== "1") {
+    // Snap position while hidden so first selection fades in at row rather than flying from y=0.
+    bar.style.transition = "none";
+    bar.style.height = h;
+    bar.style.transform = tf;
+    void bar.offsetHeight;
+    bar.style.transition = "";
+    bar.dataset.shown = "1";
+  } else {
+    bar.style.height = h;
+    bar.style.transform = tf;
+  }
   bar.style.opacity = "1";
+}
+
+function syncKeyedRows(rowsEl, rowClass, items, { getKey, isSelected, createRow, updateRow, emptyText }) {
+  let bar = rowsEl.querySelector(":scope > .row-highlight");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.className = "row-highlight";
+    rowsEl.prepend(bar);
+  }
+  const existing = new Map();
+  for (const child of Array.from(rowsEl.children)) {
+    if (child.classList.contains(rowClass) && child.dataset.key) {
+      existing.set(child.dataset.key, child);
+    }
+  }
+  let emptyEl = rowsEl.querySelector(":scope > .empty-state");
+
+  if (items.length === 0) {
+    for (const el of existing.values()) el.remove();
+    if (!emptyEl) {
+      emptyEl = document.createElement("div");
+      emptyEl.className = "empty-state";
+      rowsEl.appendChild(emptyEl);
+    }
+    if (emptyEl.textContent !== emptyText) emptyEl.textContent = emptyText;
+    updateRowHighlight(rowsEl, rowClass, null);
+    return;
+  }
+
+  if (emptyEl) emptyEl.remove();
+  const nextKeys = new Set(items.map(getKey));
+  for (const [k, el] of existing) {
+    if (!nextKeys.has(k)) {
+      el.remove();
+      existing.delete(k);
+    }
+  }
+
+  let selectedEl = null;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const key = getKey(item);
+    let row = existing.get(key);
+    if (!row) {
+      row = createRow(item);
+      row.dataset.key = key;
+    }
+    updateRow(row, item);
+    const ref = rowsEl.children[i + 1] || null;
+    if (ref !== row) rowsEl.insertBefore(row, ref);
+    if (isSelected(item)) selectedEl = row;
+  }
+  updateRowHighlight(rowsEl, rowClass, selectedEl);
 }
 
 function renderAdapters() {
@@ -1219,51 +1433,44 @@ function renderAccounts() {
     ? `${visible.length} of ${state.accounts.length} Accounts`
     : `${state.accounts.length} ${state.accounts.length === 1 ? "Account" : "Accounts"} Loaded`;
 
-  rowsEl.innerHTML = "";
-  const hl = document.createElement("div");
-  hl.className = "row-highlight";
-  rowsEl.appendChild(hl);
+  syncKeyedRows(rowsEl, "acc-row", visible, {
+    getKey: (acc) => acc.id,
+    isSelected: (acc) => acc.id === state.selected_account_id,
+    emptyText: state.accounts.length === 0 ? "No accounts saved yet." : "No accounts match your search.",
+    createRow: () => {
+      const row = document.createElement("div");
+      row.className = "acc-row";
+      row.onclick = () => {
+        sfx.click();
+        state.selected_account_id = row.dataset.key;
+        updateRowHighlight(rowsEl, "acc-row", row);
+      };
+      row.ondblclick = () => document.getElementById("btn-clean-switch").click();
 
-  if (visible.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    empty.textContent = state.accounts.length === 0 ? "No accounts saved yet." : "No accounts match your search.";
-    rowsEl.appendChild(empty);
-    return;
-  }
+      const user = document.createElement("div");
+      user.className = "acc-user";
+      const img = document.createElement("img");
+      img.className = "avatar";
+      img.alt = "";
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "acc-name";
+      user.append(img, nameSpan);
 
-  let selectedEl = null;
-  for (const acc of visible) {
-    const row = document.createElement("div");
-    row.className = "acc-row";
-    if (acc.id === state.selected_account_id) selectedEl = row;
-    row.onclick = () => {
-      sfx.click();
-      state.selected_account_id = acc.id;
-      updateRowHighlight(rowsEl, "acc-row", row);
-    };
-    row.ondblclick = () => document.getElementById("btn-clean-switch").click();
-
-    const user = document.createElement("div");
-    user.className = "acc-user";
-    const img = document.createElement("img");
-    img.className = "avatar";
-    img.src = state.avatars[acc.name.toLowerCase()] || FALLBACK_USER_SVG;
-    img.alt = "";
-    const nameSpan = document.createElement("span");
-    nameSpan.className = "acc-name";
-    nameSpan.textContent = acc.name;
-    user.append(img, nameSpan);
-
-    const stSpan = document.createElement("span");
-    const stClass = acc.status === "Active" ? " active" : acc.status === "Ready" ? " ready" : "";
-    stSpan.className = "acc-status" + stClass;
-    stSpan.textContent = acc.status;
-
-    row.append(user, stSpan);
-    rowsEl.appendChild(row);
-  }
-  requestAnimationFrame(() => updateRowHighlight(rowsEl, "acc-row", selectedEl));
+      const stSpan = document.createElement("span");
+      row.append(user, stSpan);
+      row._refs = { img, nameSpan, stSpan };
+      return row;
+    },
+    updateRow: (row, acc) => {
+      const { img, nameSpan, stSpan } = row._refs;
+      const nextSrc = state.avatars[acc.name.toLowerCase()] || FALLBACK_USER_SVG;
+      if (img.getAttribute("src") !== nextSrc) img.src = nextSrc;
+      if (nameSpan.textContent !== acc.name) nameSpan.textContent = acc.name;
+      const stClass = "acc-status" + (acc.status === "Active" ? " active" : acc.status === "Ready" ? " ready" : "");
+      if (stSpan.className !== stClass) stSpan.className = stClass;
+      if (stSpan.textContent !== acc.status) stSpan.textContent = acc.status;
+    },
+  });
 }
 
 function renderFriends() {
@@ -1287,7 +1494,13 @@ function renderFriends() {
       ? `Checking ${readyCount} ${accWord} with sessions (${passCount} pass-only skipped)...`
       : `Checking ${readyCount} ${accWord} with sessions...`;
     countEl.textContent = "Loading...";
-    rowsEl.innerHTML = '<div class="empty-state">Fetching friends &amp; presence across accounts...</div>';
+    syncKeyedRows(rowsEl, "friend-row", [], {
+      getKey: () => "",
+      isSelected: () => false,
+      emptyText: "Fetching friends & presence across accounts...",
+      createRow: () => document.createElement("div"),
+      updateRow: () => {},
+    });
     return;
   }
 
@@ -1314,75 +1527,90 @@ function renderFriends() {
   });
 
   countEl.textContent = `${visible.length} of ${state.friends.length} friends`;
-  rowsEl.innerHTML = "";
-  const hl = document.createElement("div");
-  hl.className = "row-highlight";
-  rowsEl.appendChild(hl);
 
-  if (visible.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    empty.textContent = state.friends.length === 0 ? "No friends loaded." : "No friends match this filter.";
-    rowsEl.appendChild(empty);
-    return;
-  }
-
-  let selectedEl = null;
-  for (const f of visible) {
-    const row = document.createElement("div");
-    row.className = "friend-row";
-    if (f.user_id === state.selected_friend_id) selectedEl = row;
-    row.onclick = () => {
-      state.selected_friend_id = f.user_id;
-      updateRowHighlight(rowsEl, "friend-row", row);
-    };
-
-    const avWrap = document.createElement("div");
-    avWrap.className = "f-avatar-wrap";
-    const img = document.createElement("img");
-    img.className = "f-avatar";
-    img.src = state.avatars[f.username.toLowerCase()] || FALLBACK_USER_SVG;
-    img.alt = "";
-    const dot = document.createElement("span");
-    const dotCls = f.presence_type === 2 ? "ingame" : f.presence_type === 1 ? "online" : f.presence_type === 3 ? "studio" : "";
-    dot.className = "dot" + (dotCls ? " " + dotCls : "");
-    avWrap.append(img, dot);
-
-    const info = document.createElement("div");
-    info.className = "f-info";
-    const nameEl = document.createElement("div");
-    nameEl.className = "f-name";
-    nameEl.textContent = f.display_name !== f.username ? `${f.display_name} (@${f.username})` : f.username;
-    const subEl = document.createElement("div");
-    subEl.className = "f-sub";
-    subEl.textContent = f.status_text;
-    if (f.presence_type === 2 && f.place_id && !f.game_id) {
-      const privBadge = document.createElement("span");
-      privBadge.className = "badge-private";
-      privBadge.textContent = "Private / Hidden";
-      subEl.appendChild(privBadge);
-    }
-    const viaEl = document.createElement("div");
-    viaEl.className = "f-via";
-    viaEl.textContent = `via ${f.friended_by.join(", ")}`;
-    info.append(nameEl, subEl, viaEl);
-
-    row.append(avWrap, info);
-
-    if (f.presence_type === 2 && f.place_id) {
-      const joinBtn = document.createElement("button");
-      joinBtn.className = "btn sm primary";
-      joinBtn.textContent = "Join";
-      joinBtn.onclick = (ev) => {
-        ev.stopPropagation();
+  syncKeyedRows(rowsEl, "friend-row", visible, {
+    getKey: (f) => String(f.user_id),
+    isSelected: (f) => f.user_id === state.selected_friend_id,
+    emptyText: state.friends.length === 0 ? "No friends loaded." : "No friends match this filter.",
+    createRow: () => {
+      const row = document.createElement("div");
+      row.className = "friend-row";
+      row.onclick = () => {
         sfx.click();
-        showJoinFriendModal(f);
+        state.selected_friend_id = row._friend ? row._friend.user_id : null;
+        updateRowHighlight(rowsEl, "friend-row", row);
       };
-      row.appendChild(joinBtn);
-    }
-    rowsEl.appendChild(row);
-  }
-  requestAnimationFrame(() => updateRowHighlight(rowsEl, "friend-row", selectedEl));
+
+      const avWrap = document.createElement("div");
+      avWrap.className = "f-avatar-wrap";
+      const img = document.createElement("img");
+      img.className = "f-avatar";
+      img.alt = "";
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      avWrap.append(img, dot);
+
+      const info = document.createElement("div");
+      info.className = "f-info";
+      const nameEl = document.createElement("div");
+      nameEl.className = "f-name";
+      const subEl = document.createElement("div");
+      subEl.className = "f-sub";
+      const subText = document.createTextNode("");
+      subEl.appendChild(subText);
+      const viaEl = document.createElement("div");
+      viaEl.className = "f-via";
+      info.append(nameEl, subEl, viaEl);
+
+      row.append(avWrap, info);
+      row._refs = { img, dot, nameEl, subEl, subText, viaEl, privBadge: null, joinBtn: null };
+      return row;
+    },
+    updateRow: (row, f) => {
+      row._friend = f;
+      const refs = row._refs;
+      const nextSrc = state.avatars[f.username.toLowerCase()] || FALLBACK_USER_SVG;
+      if (refs.img.getAttribute("src") !== nextSrc) refs.img.src = nextSrc;
+
+      const dotCls = "dot" + (f.presence_type === 2 ? " ingame" : f.presence_type === 1 ? " online" : f.presence_type === 3 ? " studio" : "");
+      if (refs.dot.className !== dotCls) refs.dot.className = dotCls;
+
+      const fullName = f.display_name !== f.username ? `${f.display_name} (@${f.username})` : f.username;
+      if (refs.nameEl.textContent !== fullName) refs.nameEl.textContent = fullName;
+      if (refs.subText.nodeValue !== f.status_text) refs.subText.nodeValue = f.status_text;
+
+      const isPrivate = f.presence_type === 2 && Boolean(f.place_id) && !f.game_id;
+      if (isPrivate && !refs.privBadge) {
+        refs.privBadge = document.createElement("span");
+        refs.privBadge.className = "badge-private";
+        refs.privBadge.textContent = "Private / Hidden";
+        refs.subEl.appendChild(refs.privBadge);
+      } else if (!isPrivate && refs.privBadge) {
+        refs.privBadge.remove();
+        refs.privBadge = null;
+      }
+
+      const viaText = `via ${f.friended_by.join(", ")}`;
+      if (refs.viaEl.textContent !== viaText) refs.viaEl.textContent = viaText;
+
+      const canJoin = f.presence_type === 2 && Boolean(f.place_id);
+      if (canJoin && !refs.joinBtn) {
+        const joinBtn = document.createElement("button");
+        joinBtn.className = "btn sm primary";
+        joinBtn.textContent = "Join";
+        joinBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          sfx.click();
+          if (row._friend) showJoinFriendModal(row._friend);
+        };
+        refs.joinBtn = joinBtn;
+        row.appendChild(joinBtn);
+      } else if (!canJoin && refs.joinBtn) {
+        refs.joinBtn.remove();
+        refs.joinBtn = null;
+      }
+    },
+  });
 }
 
 function renderToggles() {
@@ -1510,6 +1738,7 @@ window.addEventListener("keydown", (e) => {
   if (document.getElementById("modal-backdrop").classList.contains("open")) {
     closeModal();
   } else if (document.getElementById("friends-backdrop").classList.contains("open")) {
+    sfx.drawer(false);
     document.getElementById("friends-backdrop").classList.remove("open");
     stopFriendsPolling();
   } else if (state.log_fullscreen) {
@@ -1517,7 +1746,8 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-function showInfoModal(title, message) {
+function showInfoModal(title, message, isError = false) {
+  if (isError) sfx.error();
   openModal((box) => {
     const h = document.createElement("h3");
     h.textContent = title;
@@ -1649,7 +1879,7 @@ function showJoinFriendModal(friend) {
         state.dry_run,
         friend.username
       );
-      if (!res.ok && res.error) showInfoModal("Join Friend", res.error);
+      if (!res.ok && res.error) showInfoModal("Join Friend", res.error, true);
     }
 
     const actions = document.createElement("div");
@@ -1711,7 +1941,7 @@ function showAddModal() {
     save.onclick = async () => {
       const res = await api().add_account(i1.value, i2.value);
       i2.value = "";
-      if (!res.ok) { err.textContent = res.error; return; }
+      if (!res.ok) { sfx.error(); err.textContent = res.error; return; }
       sfx.success();
       closeModal();
       applyFullState(await api().get_state());
@@ -1747,7 +1977,7 @@ function showRenameModal(acc) {
     save.textContent = "Save";
     save.onclick = async () => {
       const res = await api().rename_account(acc.id, inp.value);
-      if (!res.ok) { err.textContent = res.error; return; }
+      if (!res.ok) { sfx.error(); err.textContent = res.error; return; }
       sfx.success();
       closeModal();
       applyFullState(await api().get_state());
@@ -1787,12 +2017,14 @@ window.__ramEvent = function (ev) {
   if (!ev || !ev.type) return;
   if (ev.type === "log") {
     appendLog(ev.text, ev.level || "");
+    if (ev.level === "failed") sfx.error();
+    else if (ev.level === "ok" && /^\[Step \d+\/\d+ \| OK\]/.test(ev.text || "")) sfx.step();
   } else if (ev.type === "busy") {
     setBusy(Boolean(ev.busy));
   } else if (ev.type === "state") {
     applyFullState(ev.state);
   } else if (ev.type === "workflow_result") {
-    if (ev.ok) sfx.success();
+    if (ev.ok) sfx.success(); else sfx.error();
   } else if (ev.type === "adapters") {
     state.adapters = ev.adapters || [];
     state.adapter_name = ev.adapter_name || state.adapter_name;
@@ -1919,14 +2151,14 @@ window.addEventListener("pywebviewready", async () => {
 
   document.getElementById("modal-backdrop").onclick = closeModal;
   document.getElementById("friends-backdrop").onclick = () => {
-    sfx.click();
+    sfx.drawer(false);
     document.getElementById("friends-backdrop").classList.remove("open");
     stopFriendsPolling();
   };
   document.getElementById("btn-elevate").onclick = async () => {
     sfx.click();
     const res = await api().relaunch_as_admin();
-    if (res && !res.ok && res.error) showInfoModal("Run as Administrator", res.error);
+    if (res && !res.ok && res.error) showInfoModal("Run as Administrator", res.error, true);
   };
 
   document.getElementById("btn-sfx").onclick = async () => {
@@ -1979,13 +2211,13 @@ window.addEventListener("pywebviewready", async () => {
     const val = e.target.value;
     const res = val === "custom" ? await api().browse_launcher() : await api().select_launcher(val);
     applyFullState(await api().get_state());
-    if (res && !res.ok && res.error) showInfoModal("Launcher Error", res.error);
+    if (res && !res.ok && res.error) showInfoModal("Launcher Error", res.error, true);
   };
   document.getElementById("btn-browse-launcher").onclick = async () => {
     sfx.click();
     const res = await api().browse_launcher();
     applyFullState(await api().get_state());
-    if (res && !res.ok && res.error) showInfoModal("Launcher Error", res.error);
+    if (res && !res.ok && res.error) showInfoModal("Launcher Error", res.error, true);
   };
 
   document.getElementById("btn-refresh").onclick = () => { sfx.click(); api().refresh_adapters(); };
@@ -1998,7 +2230,7 @@ window.addEventListener("pywebviewready", async () => {
   document.getElementById("btn-import").onclick = async () => {
     sfx.click();
     const res = await api().import_csv();
-    if (res && !res.ok && res.error) showInfoModal("Import Error", res.error);
+    if (res && !res.ok && res.error) showInfoModal("Import Error", res.error, true);
     if (res && res.ok) sfx.success();
     applyFullState(await api().get_state());
   };
@@ -2032,13 +2264,13 @@ window.addEventListener("pywebviewready", async () => {
 
   /* Friends Drawer Controls */
   document.getElementById("btn-open-friends").onclick = () => {
-    sfx.click();
+    sfx.drawer(true);
     document.getElementById("friends-backdrop").classList.add("open");
     if (!state.friends_loaded_once) triggerLoadFriends(); else renderFriends();
     startFriendsPolling();
   };
   document.getElementById("btn-close-friends").onclick = () => {
-    sfx.click();
+    sfx.drawer(false);
     document.getElementById("friends-backdrop").classList.remove("open");
     stopFriendsPolling();
   };
@@ -2046,11 +2278,15 @@ window.addEventListener("pywebviewready", async () => {
   document.getElementById("friend-search").oninput = renderFriends;
   document.querySelectorAll(".chip").forEach((ch) => {
     ch.onclick = () => {
+      const nextFilter = ch.dataset.filter;
+      if (nextFilter === state.friend_filter) return;
       sfx.click();
-      document.querySelectorAll(".chip").forEach((x) => x.classList.remove("active"));
-      ch.classList.add("active");
-      state.friend_filter = ch.dataset.filter;
-      renderFriends();
+      withViewTransition([[document.getElementById("friend-rows"), "friends-list"]], () => {
+        document.querySelectorAll(".chip").forEach((x) => x.classList.remove("active"));
+        ch.classList.add("active");
+        state.friend_filter = nextFilter;
+        renderFriends();
+      });
     };
   });
 
@@ -2068,7 +2304,7 @@ window.addEventListener("pywebviewready", async () => {
       syncRobloxRunningPoll();
       if (res.warning) showInfoModal("Multi-Instance Notice", res.warning);
     } else if (res.error) {
-      showInfoModal("Multi-Instance", res.error);
+      showInfoModal("Multi-Instance", res.error, true);
     }
   };
 
@@ -2084,24 +2320,24 @@ window.addEventListener("pywebviewready", async () => {
         "Copy & Clean Launch",
         async () => {
           const cp = await api().copy_password(acc.id);
-          if (!cp.ok) { showInfoModal("Clipboard Error", cp.error || "Failed to copy password."); return; }
+          if (!cp.ok) { showInfoModal("Clipboard Error", cp.error || "Failed to copy password.", true); return; }
           sfx.launch();
           const r = await api().clean_launch(placeId, state.dry_run);
-          if (!r.ok && r.error) showInfoModal("Clean Launch", r.error);
+          if (!r.ok && r.error) showInfoModal("Clean Launch", r.error, true);
         }
       );
       return;
     }
     sfx.launch();
     const res = await api().clean_switch(acc.id, placeId, state.dry_run);
-    if (!res.ok && res.error) showInfoModal("Clean Switch", res.error);
+    if (!res.ok && res.error) showInfoModal("Clean Switch", res.error, true);
   };
 
   document.getElementById("btn-clean-launch").onclick = async () => {
     sfx.launch();
     const placeId = document.getElementById("place-input").value.trim();
     const res = await api().clean_launch(placeId, state.dry_run);
-    if (!res.ok && res.error) showInfoModal("Clean Launch", res.error);
+    if (!res.ok && res.error) showInfoModal("Clean Launch", res.error, true);
   };
 });
 </script>

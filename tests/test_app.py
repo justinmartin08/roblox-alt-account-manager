@@ -73,6 +73,28 @@ class TestApp(unittest.TestCase):
         ):
             self.assertIn(required, html)
 
+    def test_ui_html_has_springs_view_transitions_keyed_lists_and_tactile_sfx(self):
+        ui_path = Path(__file__).resolve().parent.parent / "roblox_alt_manager" / "ui.html"
+        html = ui_path.read_text(encoding="utf-8")
+        for required in (
+            "--spring: linear(",
+            "--spring-snappy: linear(",
+            "::view-transition-group(workflow-log)",
+            "::view-transition-old(friends-list)",
+            "withViewTransition",
+            "document.startViewTransition",
+            "syncKeyedRows",
+            "row.dataset.key",
+            "createDynamicsCompressor",
+            "error()",
+            "drawer(opening)",
+            "expand(expanding)",
+            "step()",
+            "touch-action: manipulation",
+            "font-variant-numeric: tabular-nums",
+        ):
+            self.assertIn(required, html)
+
     def test_bridge_api_account_crud_and_custom_launcher(self):
         with tempfile.TemporaryDirectory() as tmp:
             vpath = Path(tmp) / "v.json"
