@@ -1,6 +1,7 @@
 # tests/test_app.py
 import json
 import tempfile
+import threading
 import unittest
 import uuid
 from pathlib import Path
@@ -72,6 +73,22 @@ class TestApp(unittest.TestCase):
             "renderTmacState",
         ):
             self.assertIn(required, html)
+
+    def test_all_buttons_have_hover_descriptions(self):
+        from html.parser import HTMLParser
+
+        missing = []
+
+        class Buttons(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                if tag == "button":
+                    button = dict(attrs)
+                    if not (button.get("title") or "").strip():
+                        missing.append(button.get("id") or button.get("data-filter"))
+
+        html = (Path(__file__).resolve().parents[1] / "roblox_alt_manager/ui.html").read_text(encoding="utf-8")
+        Buttons().feed(html)
+        self.assertEqual(missing, [])
 
     def test_bridge_api_account_crud_and_custom_launcher(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -278,6 +295,61 @@ class TestApp(unittest.TestCase):
                 self.assertEqual(friends_events[0]["pass_only_count"], 2)
             finally:
                 api.shutdown()
+
+    def test_friends_and_presence_use_only_the_selected_account(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Vault(Path(tmp) / "v.json")
+            chosen = vault.add_account("Alt", "first")
+            vault.add_account("Alt", "second")
+            vault.add_account("NoSession", password="pw")
+            api = BridgeAPI(vault=vault, auto_load_adapters=False, enable_avatars=False)
+            self.addCleanup(api.shutdown)
+
+            with (
+                patch.object(threading.Thread, "start", threading.Thread.run),
+                patch.object(api, "_emit") as emit,
+                patch("roblox_alt_manager.friends.fetch_account_user_id", return_value=1),
+                patch("roblox_alt_manager.friends.fetch_friends_for_user", return_value=[{"id": 42, "name": "Buddy"}]),
+                patch("roblox_alt_manager.friends.fetch_presences", return_value={}) as presence,
+            ):
+                self.assertTrue(api.load_friends(chosen.id)["ok"])
+                event = emit.call_args.kwargs
+                self.assertEqual(event["account_id"], chosen.id)
+                self.assertEqual(event["checked_count"], 1)
+                self.assertEqual(event["pass_only_count"], 0)
+                self.assertEqual([f["username"] for f in event["friends"]], ["Buddy"])
+
+                vault.rename_account(chosen.id, "Renamed")
+                self.assertTrue(api.refresh_friends_presence()["ok"])
+                self.assertEqual(emit.call_args.kwargs["account_id"], chosen.id)
+                self.assertEqual([call.args[1] for call in presence.call_args_list], ["first", "first"])
+
+                vault.remove_account(chosen.id)
+                self.assertTrue(api.load_friends(chosen.id)["ok"])
+                self.assertEqual(emit.call_args.kwargs["friends"], [])
+                self.assertFalse(api.refresh_friends_presence()["ok"])
+
+    def test_switching_friends_ignores_an_older_load_that_finishes_last(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Vault(Path(tmp) / "v.json")
+            vault.add_account("A", "first")
+            chosen = vault.add_account("B", "second")
+            api = BridgeAPI(vault=vault, auto_load_adapters=False, enable_avatars=False)
+            self.addCleanup(api.shutdown)
+            workers = []
+            with (
+                patch.object(threading.Thread, "start", lambda thread: workers.append(thread)),
+                patch.object(api, "_emit") as emit,
+                patch("roblox_alt_manager.friends.fetch_account_user_id", return_value=1),
+                patch("roblox_alt_manager.friends.fetch_friends_for_user", return_value=[]) as requests,
+            ):
+                self.assertTrue(api.load_friends()["ok"])
+                self.assertTrue(api.load_friends(chosen.id)["ok"])
+                workers[1].run()
+                workers[0].run()
+                self.assertEqual(emit.call_count, 1)
+                self.assertEqual(emit.call_args.kwargs["account_id"], chosen.id)
+                self.assertEqual([call.args[1] for call in requests.call_args_list], ["second"])
 
     def test_bridge_api_state_reports_admin_and_roblox_running(self):
         with tempfile.TemporaryDirectory() as tmp:
