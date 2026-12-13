@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 import webview
 
-from . import avatars, cleaner, friends, icons, launchers, multi_instance, network, roblox_auth
+from . import APP_NAME, __version__, avatars, cleaner, friends, icons, launchers, multi_instance, network, roblox_auth
 from .launchers import LauncherInfo
 from .multi_instance import MultiInstanceGuard
 from .vault import DEFAULT_TMAC_PATH, Vault
@@ -988,10 +988,11 @@ def _resolve_ui_html_path() -> Path:
 def main() -> None:
     ui_path = _resolve_ui_html_path()
     icon_path = _resolve_asset_path("app_icon.ico")
-    html_text = ui_path.read_text(encoding="utf-8")
+    title = f"{APP_NAME} v{__version__}"
+    html_text = ui_path.read_text(encoding="utf-8").replace("{{APP_TITLE}}", title)
     api = BridgeAPI()
     window = webview.create_window(
-        "Roblox Alt Account Manager",
+        title,
         html=html_text,
         js_api=api,
         width=980,
