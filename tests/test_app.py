@@ -1,6 +1,7 @@
 # tests/test_app.py
 import json
 import tempfile
+import threading
 import unittest
 import uuid
 from pathlib import Path
@@ -51,6 +52,43 @@ class TestApp(unittest.TestCase):
         lower = html.lower()
         for forbidden in ("set cookie", "set tag"):
             self.assertNotIn(forbidden, lower)
+
+    def test_ui_html_has_tmac_toggle_and_expandable_log_accessibility(self):
+        ui_path = Path(__file__).resolve().parent.parent / "roblox_alt_manager" / "ui.html"
+        html = ui_path.read_text(encoding="utf-8")
+        for required in (
+            'id="toggle-tmac"',
+            'role="switch"',
+            'aria-checked',
+            'id="log-resize-handle"',
+            'role="separator"',
+            'aria-orientation="horizontal"',
+            'id="btn-log-fullscreen"',
+            'aria-expanded',
+            'aria-live="polite"',
+            "set_log_height",
+            "prefers-reduced-motion",
+            ":focus-visible",
+            "overscroll-behavior: contain",
+            "renderTmacState",
+        ):
+            self.assertIn(required, html)
+
+    def test_all_buttons_have_hover_descriptions(self):
+        from html.parser import HTMLParser
+
+        missing = []
+
+        class Buttons(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                if tag == "button":
+                    button = dict(attrs)
+                    if not (button.get("title") or "").strip():
+                        missing.append(button.get("id") or button.get("data-filter"))
+
+        html = (Path(__file__).resolve().parents[1] / "roblox_alt_manager/ui.html").read_text(encoding="utf-8")
+        Buttons().feed(html)
+        self.assertEqual(missing, [])
 
     def test_bridge_api_account_crud_and_custom_launcher(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -257,6 +295,61 @@ class TestApp(unittest.TestCase):
                 self.assertEqual(friends_events[0]["pass_only_count"], 2)
             finally:
                 api.shutdown()
+
+    def test_friends_and_presence_use_only_the_selected_account(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Vault(Path(tmp) / "v.json")
+            chosen = vault.add_account("Alt", "first")
+            vault.add_account("Alt", "second")
+            vault.add_account("NoSession", password="pw")
+            api = BridgeAPI(vault=vault, auto_load_adapters=False, enable_avatars=False)
+            self.addCleanup(api.shutdown)
+
+            with (
+                patch.object(threading.Thread, "start", threading.Thread.run),
+                patch.object(api, "_emit") as emit,
+                patch("roblox_alt_manager.friends.fetch_account_user_id", return_value=1),
+                patch("roblox_alt_manager.friends.fetch_friends_for_user", return_value=[{"id": 42, "name": "Buddy"}]),
+                patch("roblox_alt_manager.friends.fetch_presences", return_value={}) as presence,
+            ):
+                self.assertTrue(api.load_friends(chosen.id)["ok"])
+                event = emit.call_args.kwargs
+                self.assertEqual(event["account_id"], chosen.id)
+                self.assertEqual(event["checked_count"], 1)
+                self.assertEqual(event["pass_only_count"], 0)
+                self.assertEqual([f["username"] for f in event["friends"]], ["Buddy"])
+
+                vault.rename_account(chosen.id, "Renamed")
+                self.assertTrue(api.refresh_friends_presence()["ok"])
+                self.assertEqual(emit.call_args.kwargs["account_id"], chosen.id)
+                self.assertEqual([call.args[1] for call in presence.call_args_list], ["first", "first"])
+
+                vault.remove_account(chosen.id)
+                self.assertTrue(api.load_friends(chosen.id)["ok"])
+                self.assertEqual(emit.call_args.kwargs["friends"], [])
+                self.assertFalse(api.refresh_friends_presence()["ok"])
+
+    def test_switching_friends_ignores_an_older_load_that_finishes_last(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Vault(Path(tmp) / "v.json")
+            vault.add_account("A", "first")
+            chosen = vault.add_account("B", "second")
+            api = BridgeAPI(vault=vault, auto_load_adapters=False, enable_avatars=False)
+            self.addCleanup(api.shutdown)
+            workers = []
+            with (
+                patch.object(threading.Thread, "start", lambda thread: workers.append(thread)),
+                patch.object(api, "_emit") as emit,
+                patch("roblox_alt_manager.friends.fetch_account_user_id", return_value=1),
+                patch("roblox_alt_manager.friends.fetch_friends_for_user", return_value=[]) as requests,
+            ):
+                self.assertTrue(api.load_friends()["ok"])
+                self.assertTrue(api.load_friends(chosen.id)["ok"])
+                workers[1].run()
+                workers[0].run()
+                self.assertEqual(emit.call_count, 1)
+                self.assertEqual(emit.call_args.kwargs["account_id"], chosen.id)
+                self.assertEqual([call.args[1] for call in requests.call_args_list], ["second"])
 
     def test_bridge_api_state_reports_admin_and_roblox_running(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -480,6 +573,115 @@ class TestApp(unittest.TestCase):
                     statuses_after = {row["id"]: row["status"] for row in state_events[0]["accounts"]}
                     self.assertEqual(statuses_after[a.id], "Ready")
                     self.assertEqual(statuses_after[b.id], "Ready")
+            finally:
+                api.shutdown()
+
+    def test_bridge_api_tmac_toggle_persists_and_wires_preflight_and_workflow(self):
+        import time
+        from roblox_alt_manager.launchers import LauncherInfo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vpath = Path(tmp) / "v.json"
+            vault = Vault(vpath)
+            tmac_file = Path(tmp) / "TMAC.exe"
+            tmac_file.write_bytes(b"MZ")
+            vault.tmac_path = str(tmac_file)
+            vault.adapter_name = "Wi-Fi"
+            acc = vault.add_account("TmacAlt", "cookie-tmac")
+            exe = Path(tmp) / "RobloxPlayerBeta.exe"
+            exe.write_bytes(b"MZ")
+
+            guard = MultiInstanceGuard(mutex_names=(f"TestAppTmac_{uuid.uuid4().hex}",))
+            api = BridgeAPI(
+                vault=vault,
+                guard=guard,
+                auto_load_adapters=False,
+                enable_avatars=False,
+            )
+            api._launchers = [LauncherInfo("roblox", "Official Roblox", "roblox", exe)]
+            api._selected_launcher_id = "roblox"
+            try:
+                st0 = api.get_state()
+                self.assertTrue(st0["tmac_enabled"])
+                self.assertTrue(st0["tmac_available"])
+
+                res_off = api.set_tmac_enabled(False)
+                self.assertEqual(res_off, {"ok": True, "tmac_enabled": False, "tmac_available": True})
+                self.assertFalse(Vault(vpath).tmac_enabled)
+
+                res_bad_path = api.set_tmac_path(str(Path(tmp) / "missing_TMAC.exe"))
+                self.assertEqual(res_bad_path, {"ok": True, "tmac_available": False})
+                res_good_path = api.set_tmac_path(str(tmac_file))
+                self.assertEqual(res_good_path, {"ok": True, "tmac_available": True})
+
+                # Clean switch forwards tmac_enabled=False.
+                switch_calls = []
+                with patch(
+                    "roblox_alt_manager.app.run_clean_switch",
+                    side_effect=lambda **kw: switch_calls.append(kw) or [],
+                ):
+                    r = api.clean_switch(acc.id, "", True)
+                    self.assertTrue(r["ok"])
+                    for _ in range(50):
+                        if switch_calls and not api._busy:
+                            break
+                        time.sleep(0.02)
+                self.assertEqual(len(switch_calls), 1)
+                self.assertFalse(switch_calls[0]["tmac_enabled"])
+
+                # Preflight forwards tmac_enabled=False and logs Disabled without error.
+                logs = []
+                from roblox_alt_manager.workflow import PreflightReport
+                pre_calls = []
+
+                def fake_pre(**kw):
+                    pre_calls.append(kw)
+                    return PreflightReport(
+                        is_admin=False,
+                        tmac_exists=True,
+                        tmac_path=kw["tmac_path"],
+                        adapter=None,
+                        local_storage_path=Path(tmp),
+                        local_storage_ok=True,
+                        running_roblox=[],
+                        errors=[],
+                        launcher=kw["launcher"],
+                        launcher_ok=True,
+                        tmac_enabled=kw["tmac_enabled"],
+                    )
+
+                with patch("roblox_alt_manager.app.run_preflight", side_effect=fake_pre), patch.object(
+                    api, "_log", side_effect=lambda txt, lvl="": logs.append((txt, lvl))
+                ):
+                    r_pre = api.run_preflight()
+                    self.assertTrue(r_pre["ok"])
+                    for _ in range(50):
+                        if pre_calls and not api._busy:
+                            break
+                        time.sleep(0.02)
+                self.assertFalse(pre_calls[0]["tmac_enabled"])
+                self.assertTrue(any("TMAC: Disabled" in msg for msg, _ in logs))
+
+                # Restore MAC remains usable while tmac_enabled=False when valid tmac_path & adapter exist.
+                restore_calls = []
+                with patch(
+                    "roblox_alt_manager.app.network.restore_mac_and_verify",
+                    side_effect=lambda **kw: restore_calls.append(kw) or ("02-11", "AA-BB"),
+                ), patch("roblox_alt_manager.app.network.list_adapters", return_value=[]):
+                    r_rest = api.restore_mac()
+                    self.assertTrue(r_rest["ok"])
+                    for _ in range(50):
+                        if restore_calls and not api._busy:
+                            break
+                        time.sleep(0.02)
+                self.assertEqual(len(restore_calls), 1)
+                self.assertEqual(restore_calls[0]["adapter_name"], "Wi-Fi")
+
+                # Log height persists in vault (since pywebview html= mode denies localStorage).
+                r_lh = api.set_log_height(260)
+                self.assertEqual(r_lh, {"ok": True, "log_height": 260})
+                self.assertEqual(Vault(vpath).log_height, 260)
+                self.assertEqual(api.get_state()["log_height"], 260)
             finally:
                 api.shutdown()
 

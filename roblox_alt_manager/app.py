@@ -90,7 +90,8 @@ class BridgeAPI:
         self._friends_loading = False
         self._friends_lock = threading.Lock()
         self._friends_entries: list[friends.FriendEntry] = []
-        self._avatar_gen = 0
+        self._friends_account_id = ""
+        self._friends_gen = 0
         self._friend_user_id_cache: dict[str, int] = {}
         self._watch_cancel: threading.Event | None = None
         self._last_launch_monotonic: float = 0.0
@@ -219,11 +220,17 @@ class BridgeAPI:
         threading.Timer(0.25, self.close_window).start()
         return {"ok": True}
 
+    def _tmac_available(self) -> bool:
+        raw = (self._vault.tmac_path or DEFAULT_TMAC_PATH).strip()
+        return bool(raw) and Path(raw).is_file()
+
     def _build_state(self, roblox_running: bool) -> dict[str, Any]:
         accounts_list, av_map = self._serialize_accounts()
         cur_l = self._selected_launcher()
         return {
             "tmac_path": self._vault.tmac_path or DEFAULT_TMAC_PATH,
+            "tmac_enabled": bool(self._vault.tmac_enabled),
+            "tmac_available": self._tmac_available(),
             "adapter_name": self._vault.adapter_name or "Wi-Fi",
             "adapters": [
                 {"name": a.name, "status": a.status, "mac": a.mac}
@@ -235,6 +242,7 @@ class BridgeAPI:
             "avatars": av_map,
             "multi_instance": bool(self._vault.multi_instance),
             "sfx_enabled": bool(self._vault.sfx_enabled),
+            "log_height": int(self._vault.log_height),
             "is_admin": network.is_admin(),
             "roblox_running": roblox_running,
         }
@@ -306,7 +314,26 @@ class BridgeAPI:
     def set_tmac_path(self, path: str) -> dict[str, Any]:
         self._vault.tmac_path = path.strip() or DEFAULT_TMAC_PATH
         self._vault.save()
-        return {"ok": True}
+        return {"ok": True, "tmac_available": self._tmac_available()}
+
+    def set_log_height(self, height: int) -> dict[str, Any]:
+        try:
+            clamped = max(96, min(900, int(height)))
+        except (TypeError, ValueError):
+            clamped = 142
+        self._vault.log_height = clamped
+        self._vault.save()
+        return {"ok": True, "log_height": clamped}
+
+    def set_tmac_enabled(self, enabled: bool) -> dict[str, Any]:
+        val = bool(enabled)
+        self._vault.tmac_enabled = val
+        self._vault.save()
+        if val:
+            self._log("[TMAC] Enabled — MAC address rotation active.", "ok")
+        else:
+            self._log("[TMAC] Disabled — MAC rotation & TMAC preflight checks skipped.", "skipped")
+        return {"ok": True, "tmac_enabled": val, "tmac_available": self._tmac_available()}
 
     def browse_tmac(self) -> dict[str, Any]:
         win = self._window
@@ -321,7 +348,7 @@ class BridgeAPI:
             path = str(chosen[0])
             self._vault.tmac_path = path
             self._vault.save()
-            return {"ok": True, "tmac_path": path}
+            return {"ok": True, "tmac_path": path, "tmac_available": self._tmac_available()}
         return {"ok": False}
 
     def select_launcher(self, launcher_id: str) -> dict[str, Any]:
@@ -514,17 +541,23 @@ class BridgeAPI:
             )
         return serialized, av_map
 
-    def load_friends(self) -> dict[str, Any]:
+    def load_friends(self, account_id: str = "") -> dict[str, Any]:
         with self._friends_lock:
-            if self._friends_loading or self._closing:
+            if self._closing or (self._friends_loading and self._friends_account_id == account_id):
                 return {"ok": False, "error": "Friends refresh already in progress."}
             self._friends_loading = True
-            self._avatar_gen += 1
-            gen = self._avatar_gen
+            self._friends_account_id = account_id
+            self._friends_entries = []
+            self._friends_gen += 1
+            gen = self._friends_gen
 
         def worker() -> None:
             try:
+                if self._friends_gen != gen:
+                    return
                 all_accounts = self._vault.list_accounts()
+                if account_id:
+                    all_accounts = [a for a in all_accounts if a.id == account_id]
                 pass_only_count = sum(1 for acc in all_accounts if not acc.cookie_b64)
                 acc_cookies: list[tuple[str, str]] = []
                 for acc in all_accounts:
@@ -534,32 +567,30 @@ class BridgeAPI:
                         except Exception:
                             continue
 
-                checked_count = len(acc_cookies)
-                if not acc_cookies:
-                    self._emit(
-                        "friends",
-                        friends=[],
-                        warnings=["No accounts with a saved cookie yet."],
-                        checked_count=0,
-                        pass_only_count=pass_only_count,
+                if acc_cookies:
+                    entries, warnings = friends.aggregate_friends(
+                        acc_cookies,
+                        user_id_cache=self._friend_user_id_cache,
+                        cancelled=lambda: self._closing or self._friends_gen != gen,
                     )
-                    return
-
-                entries, warnings = friends.aggregate_friends(
-                    acc_cookies,
-                    user_id_cache=self._friend_user_id_cache,
-                )
-                self._friends_entries = list(entries)
-                for w in warnings:
-                    self._log(f"[Friends] {w}", "skipped")
+                else:
+                    entries = []
+                    warnings = ["No saved session for this account." if account_id else "No accounts with a saved cookie yet."]
 
                 serialized, av_map = self._serialize_friend_entries(entries)
+                with self._friends_lock:
+                    if self._friends_gen != gen:
+                        return
+                    self._friends_entries = entries
+                for warning in warnings:
+                    self._log(f"[Friends] {warning}", "skipped")
                 self._emit(
                     "friends",
+                    account_id=account_id,
                     friends=serialized,
                     warnings=warnings,
                     avatars=av_map,
-                    checked_count=checked_count,
+                    checked_count=len(acc_cookies),
                     pass_only_count=pass_only_count,
                 )
 
@@ -572,17 +603,19 @@ class BridgeAPI:
                     if id_name_pairs:
                         def fetch_av() -> None:
                             def on_batch(chunk: dict[str, str]) -> None:
-                                if not self._closing and self._avatar_gen == gen:
+                                if not self._closing and self._friends_gen == gen:
                                     self._emit("avatars", avatars=chunk)
 
                             avatars.fetch_avatars_by_ids(id_name_pairs, on_batch=on_batch)
 
                         threading.Thread(target=fetch_av, daemon=True).start()
             except Exception as exc:
-                self._emit("friends", friends=[], warnings=[str(exc)])
+                if self._friends_gen == gen:
+                    self._emit("friends", account_id=account_id, friends=[], warnings=[str(exc)])
             finally:
                 with self._friends_lock:
-                    self._friends_loading = False
+                    if self._friends_gen == gen:
+                        self._friends_loading = False
 
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True}
@@ -593,28 +626,42 @@ class BridgeAPI:
                 return {"ok": False}
             self._friends_loading = True
             entries_snapshot = list(self._friends_entries)
+            account_id = self._friends_account_id
+            gen = self._friends_gen
 
         def worker() -> None:
             try:
+                if self._friends_gen != gen:
+                    return
                 acc_map: dict[str, str] = {}
                 needed_names = {name for e in entries_snapshot for name in e.friended_by}
-                for acc in self._vault.list_accounts():
-                    if acc.name in needed_names and acc.cookie_b64:
-                        try:
-                            acc_map[acc.name] = self._vault.get_cookie(acc.id)
-                        except Exception:
-                            continue
+                if account_id:
+                    # The saved account can be renamed while the drawer is closed.
+                    acc_map = dict.fromkeys(needed_names, self._vault.get_cookie(account_id))
+                else:
+                    for acc in self._vault.list_accounts():
+                        if acc.name in needed_names and acc.cookie_b64:
+                            try:
+                                acc_map[acc.name] = self._vault.get_cookie(acc.id)
+                            except Exception:
+                                continue
                 if not acc_map:
                     return
-                updated = friends.refresh_friends_presence(entries_snapshot, acc_map)
-                self._friends_entries = list(updated)
+                updated = friends.refresh_friends_presence(
+                    entries_snapshot, acc_map, cancelled=lambda: self._closing or self._friends_gen != gen
+                )
                 serialized, av_map = self._serialize_friend_entries(updated)
-                self._emit("friends_presence", friends=serialized, avatars=av_map)
+                with self._friends_lock:
+                    if self._friends_gen != gen:
+                        return
+                    self._friends_entries = updated
+                self._emit("friends_presence", account_id=account_id, friends=serialized, avatars=av_map)
             except Exception:
                 pass
             finally:
                 with self._friends_lock:
-                    self._friends_loading = False
+                    if self._friends_gen == gen:
+                        self._friends_loading = False
 
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True}
@@ -718,19 +765,31 @@ class BridgeAPI:
     def run_preflight(self) -> dict[str, Any]:
         tmac = self._vault.tmac_path or DEFAULT_TMAC_PATH
         adapter = self._vault.adapter_name or "Wi-Fi"
+        tmac_enabled = bool(self._vault.tmac_enabled)
         launcher = self._selected_launcher()
 
         def task() -> None:
-            report = run_preflight(tmac_path=tmac, adapter_name=adapter, launcher=launcher)
+            report = run_preflight(
+                tmac_path=tmac,
+                adapter_name=adapter,
+                launcher=launcher,
+                tmac_enabled=tmac_enabled,
+            )
             self._log("--- Preflight Check ---")
-            self._log(f"  Admin: {'Yes' if report.is_admin else 'No (TMAC will prompt UAC)'}")
-            self._log(f"  TMAC: {'OK' if report.tmac_exists else 'MISSING'} ({report.tmac_path})")
+            if tmac_enabled:
+                self._log(f"  Admin: {'Yes' if report.is_admin else 'No (TMAC will prompt UAC)'}")
+                self._log(f"  TMAC: {'OK' if report.tmac_exists else 'MISSING'} ({report.tmac_path})")
+            else:
+                self._log(f"  Admin: {'Yes' if report.is_admin else 'No'}")
+                self._log("  TMAC: Disabled (MAC rotation skipped)", "skipped")
             if launcher is not None:
                 l_state = "OK" if report.launcher_ok else "INVALID"
                 self._log(f"  Launcher: {launcher.name} [{l_state}] ({launcher.exe_path})")
             else:
                 self._log("  Launcher: MISSING (no launcher detected — click Browse)", "failed")
-            if report.adapter:
+            if not tmac_enabled:
+                self._log("  NIC: Skipped (TMAC disabled)", "skipped")
+            elif report.adapter:
                 self._log(f"  NIC: {report.adapter.name} | {report.adapter.status} | {report.adapter.mac}")
             else:
                 self._log(f"  NIC: Not found ({adapter})", "failed")
@@ -792,6 +851,7 @@ class BridgeAPI:
         self._stop_session_watcher()
         tmac = self._vault.tmac_path or DEFAULT_TMAC_PATH
         adapter = self._vault.adapter_name or "Wi-Fi"
+        tmac_enabled = bool(self._vault.tmac_enabled)
         multi = bool(self._vault.multi_instance)
         clean_place = place_id.strip() or None
 
@@ -832,6 +892,7 @@ class BridgeAPI:
                     dry_run=dry_run,
                     launcher=launcher,
                     multi_instance=multi,
+                    tmac_enabled=tmac_enabled,
                     game_id=game_id,
                     on_step=on_step,
                 )
@@ -843,16 +904,17 @@ class BridgeAPI:
                 else:
                     self._emit("state", state=self._build_state(self._has_running_roblox() if self._vault.multi_instance else False))
                 if not dry_run:
-                    try:
-                        found = network.list_adapters()
-                        self._adapters = found
-                        self._emit(
-                            "adapters",
-                            adapters=[{"name": a.name, "status": a.status, "mac": a.mac} for a in found],
-                            adapter_name=adapter,
-                        )
-                    except Exception:
-                        pass
+                    if tmac_enabled:
+                        try:
+                            found = network.list_adapters()
+                            self._adapters = found
+                            self._emit(
+                                "adapters",
+                                adapters=[{"name": a.name, "status": a.status, "mac": a.mac} for a in found],
+                                adapter_name=adapter,
+                            )
+                        except Exception:
+                            pass
                     if clean_launch:
                         self._start_session_watcher()
             except WorkflowError as exc:

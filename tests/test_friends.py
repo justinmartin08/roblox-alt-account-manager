@@ -23,6 +23,30 @@ class _FakeResp:
 
 
 class TestFriends(unittest.TestCase):
+    def test_switching_accounts_during_a_pause_stops_the_previous_refresh(self):
+        from unittest.mock import patch
+
+        cancelled = False
+
+        def switch_account(_):
+            nonlocal cancelled
+            cancelled = True
+
+        accounts = {"Alpha": "a", "Beta": "b"}
+        with (
+            patch.object(friends, "fetch_account_user_id", return_value=10) as lookup,
+            patch.object(friends, "fetch_friends_for_user", return_value=[]),
+            patch.object(friends, "fetch_presences", return_value={}) as presence,
+        ):
+            friends.aggregate_friends(list(accounts.items()), sleep_fn=switch_account, cancelled=lambda: cancelled)
+            lookup.assert_called_once()
+
+            cancelled = False
+            presence.reset_mock()
+            shared = friends.FriendEntry(11, "Buddy", "Buddy", friended_by=list(accounts))
+            friends.refresh_friends_presence([shared], accounts, sleep_fn=switch_account, cancelled=lambda: cancelled)
+            presence.assert_called_once()
+
     def test_aggregate_friends_dedups_merges_game_id_and_sorts_ingame_first(self):
         def fake_opener(req, timeout=15):
             url = req.full_url
