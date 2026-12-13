@@ -3,10 +3,25 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import math
 import struct
 import zlib
 from ctypes import wintypes
 from pathlib import Path
+
+APP_ICON_SIZES = (16, 24, 32, 48, 64, 256)
+
+_FEATHER_SEGMENTS = (
+    ((11.75, 3.75), (5.0, 10.5)),
+    ((5.0, 10.5), (5.0, 19.0)),
+    ((5.0, 19.0), (13.5, 19.0)),
+    ((13.5, 19.0), (20.24, 12.24)),
+    ((16.0, 8.0), (2.0, 22.0)),
+    ((17.5, 15.0), (9.0, 15.0)),
+)
+_FEATHER_ARC_CX = 15.995
+_FEATHER_ARC_CY = 7.995
+_FEATHER_ARC_R = math.hypot(4.245, 4.245)
 
 _BI_RGB = 0
 _DIB_RGB_COLORS = 0
@@ -270,3 +285,131 @@ def make_fallback_icon_png(kind: str = "launcher", size: int = 16) -> bytes:
 
 def png_to_data_uri(png: bytes) -> str:
     return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+
+
+def _dist_point_to_segment(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
+    abx, aby = bx - ax, by - ay
+    denom = abx * abx + aby * aby
+    if denom <= 0.0:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * abx + (py - ay) * aby) / denom))
+    return math.hypot(px - (ax + t * abx), py - (ay + t * aby))
+
+
+def render_app_icon_rgba(size: int) -> bytes:
+    """Render the clean header feather SVG onto a dark rounded-square RGBA tile."""
+    if size <= 0:
+        raise ValueError("Icon size must be positive")
+    pad = size * 0.04
+    cx = cy = size * 0.5
+    corner_r = size * 0.21
+    half_box = (size * 0.5 - pad) - corner_r
+    border_w = max(1.0, size * 0.025)
+
+    glyph_pad = size * 0.12
+    scale = (size - 2.0 * glyph_pad) / 24.0
+    if size <= 16:
+        stroke_svg = 2.6
+    elif size <= 24:
+        stroke_svg = 2.3
+    elif size <= 32:
+        stroke_svg = 2.15
+    else:
+        stroke_svg = 2.0
+    half_stroke = stroke_svg * 0.5
+
+    out = bytearray(size * size * 4)
+    for py in range(size):
+        py_c = py + 0.5
+        sy = (py_c - glyph_pad) / scale
+        qy = abs(py_c - cy) - half_box
+        row_off = py * size * 4
+        for px in range(size):
+            px_c = px + 0.5
+            qx = abs(px_c - cx) - half_box
+            tile_d = math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - corner_r
+            tile_a = max(0.0, min(1.0, 0.5 - tile_d))
+            if tile_a <= 0.0:
+                continue
+
+            border_mix = max(0.0, min(1.0, (tile_d + border_w) + 0.5))
+            bg_r = 18.0 + (46.0 - 18.0) * border_mix
+            bg_g = 18.0 + (46.0 - 18.0) * border_mix
+            bg_b = 21.0 + (54.0 - 21.0) * border_mix
+
+            sx = (px_c - glyph_pad) / scale
+            vx = sx - _FEATHER_ARC_CX
+            vy = sy - _FEATHER_ARC_CY
+            if vx - vy >= 0.0:
+                d_min = abs(math.hypot(vx, vy) - _FEATHER_ARC_R)
+            else:
+                d_min = min(
+                    math.hypot(sx - 20.24, sy - 12.24),
+                    math.hypot(sx - 11.75, sy - 3.75),
+                )
+            for (ax, ay), (bx, by) in _FEATHER_SEGMENTS:
+                d_seg = _dist_point_to_segment(sx, sy, ax, ay, bx, by)
+                if d_seg < d_min:
+                    d_min = d_seg
+
+            d_px = (d_min - half_stroke) * scale
+            fg_a = max(0.0, min(1.0, 0.5 - d_px))
+            r = int(round(bg_r + (240.0 - bg_r) * fg_a))
+            g = int(round(bg_g + (240.0 - bg_g) * fg_a))
+            b = int(round(bg_b + (242.0 - bg_b) * fg_a))
+            idx = row_off + px * 4
+            out[idx : idx + 4] = bytes((r, g, b, int(round(tile_a * 255.0))))
+    return bytes(out)
+
+
+def _encode_ico_bmp_dib(size: int, rgba: bytes) -> bytes:
+    mask_stride = ((size + 31) // 32) * 4
+    pixel_bytes = size * size * 4
+    mask_bytes = mask_stride * size
+    header = struct.pack(
+        "<IiiHHIIiiII",
+        40,
+        size,
+        size * 2,
+        1,
+        32,
+        0,
+        pixel_bytes + mask_bytes,
+        0,
+        0,
+        0,
+        0,
+    )
+    pixels = bytearray(pixel_bytes)
+    mask = bytearray(mask_bytes)
+    src_stride = size * 4
+    for dst_row, src_y in enumerate(range(size - 1, -1, -1)):
+        src_row = src_y * src_stride
+        dst_off = dst_row * src_stride
+        mask_off = dst_row * mask_stride
+        for x in range(size):
+            si = src_row + x * 4
+            di = dst_off + x * 4
+            r, g, b, a = rgba[si], rgba[si + 1], rgba[si + 2], rgba[si + 3]
+            pixels[di : di + 4] = bytes((b, g, r, a))
+            if a == 0:
+                mask[mask_off + (x >> 3)] |= 0x80 >> (x & 7)
+    return header + bytes(pixels) + bytes(mask)
+
+
+def build_app_icon_ico(sizes: tuple[int, ...] = APP_ICON_SIZES) -> bytes:
+    """Build a multi-size Windows .ico (BMP DIBs <256px, PNG >=256px) for the taskbar & exe."""
+    payloads: list[tuple[int, bytes]] = []
+    for sz in sizes:
+        rgba = render_app_icon_rgba(sz)
+        blob = encode_rgba_png(sz, sz, rgba) if sz >= 256 else _encode_ico_bmp_dib(sz, rgba)
+        payloads.append((sz, blob))
+
+    header = struct.pack("<HHH", 0, 1, len(payloads))
+    offset = 6 + 16 * len(payloads)
+    entries = bytearray()
+    for sz, blob in payloads:
+        dim = 0 if sz >= 256 else sz
+        entries += struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(blob), offset)
+        offset += len(blob)
+    return header + bytes(entries) + b"".join(blob for _, blob in payloads)
