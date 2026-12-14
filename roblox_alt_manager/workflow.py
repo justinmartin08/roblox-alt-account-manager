@@ -58,6 +58,7 @@ class WorkflowDeps:
     launch_uri: Callable[[str], None] = roblox_auth.launch_uri
     launch_clean: Callable[[], Path] = roblox_auth.launch_clean_client
     spawn_launcher: Callable[[LauncherInfo, str | None], list[str]] = launchers.spawn_launcher
+    sync_chrome: Callable[[str | None], tuple[bool, str]] | None = None
 
 
 def run_preflight(
@@ -134,6 +135,7 @@ def run_clean_switch(
     launcher: LauncherInfo | None = None,
     multi_instance: bool = False,
     tmac_enabled: bool = True,
+    chrome_sync_enabled: bool = False,
     game_id: str | None = None,
     on_step: Callable[[StepUpdate], None] | None = None,
     deps: WorkflowDeps | None = None,
@@ -190,6 +192,9 @@ def run_clean_switch(
         launcher_note = f" via {launcher.name}" if launcher else ""
         target_desc = "clean Roblox client" if clean_launch else f"account {account_id}"
         emit(5, "Launch Roblox", "skipped", f"Dry run: would launch {target_desc}{launcher_note}")
+        if chrome_sync_enabled:
+            chrome_desc = "clear Roblox Web cookies" if clean_launch else "sync Roblox Web cookie"
+            emit(5, "Sync Chrome Web", "skipped", f"Dry run: would {chrome_desc} in Chrome")
         return updates
 
     if multi_instance:
@@ -273,6 +278,7 @@ def run_clean_switch(
                 emit(5, step5_name, "ok", f"Launched clean client: {exe.name}")
         except Exception as exc:
             fail(5, step5_name, exc)
+        sync_target_cookie: str | None = None
     else:
         emit(5, step5_name, "running", "Minting auth ticket and launching Roblox...")
         try:
@@ -300,7 +306,18 @@ def run_clean_switch(
                 mode = "Desktop App"
             via = f" via {launcher.name}" if launcher else ""
             emit(5, step5_name, "ok", f"Launched Roblox ({mode}{via})")
+            sync_target_cookie = cookie
         except Exception as exc:
             fail(5, step5_name, exc)
+
+    if chrome_sync_enabled:
+        if d.sync_chrome is None:
+            emit(5, "Sync Chrome Web", "skipped", "Chrome sync bridge unavailable — desktop launch continued")
+        else:
+            try:
+                ok, detail = d.sync_chrome(sync_target_cookie)
+                emit(5, "Sync Chrome Web", "ok" if ok else "skipped", detail)
+            except Exception as exc:
+                emit(5, "Sync Chrome Web", "skipped", f"Chrome sync failed ({type(exc).__name__}) — desktop launch continued")
 
     return updates

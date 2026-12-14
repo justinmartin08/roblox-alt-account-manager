@@ -92,6 +92,34 @@ class TestNetwork(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(attempts["n"], 3)
 
+    def test_wait_for_connectivity_verifies_tcp_connect_after_dns(self):
+        conn_attempts = {"n": 0}
+
+        class _DummySock:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_resolver(host, port):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("128.116.0.1", 443))]
+
+        def fake_connector(addr, timeout=2.0):
+            conn_attempts["n"] += 1
+            if conn_attempts["n"] < 3:
+                raise OSError("Network unreachable")
+            return _DummySock()
+
+        ok = network.wait_for_connectivity(
+            timeout=5.0,
+            resolver=fake_resolver,
+            connector=fake_connector,
+            sleep_fn=lambda _: None,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(conn_attempts["n"], 3)
+
     def test_relaunch_as_admin_uses_runas_and_module_args(self):
         from pathlib import Path
         seen = []

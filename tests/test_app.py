@@ -1,5 +1,6 @@
 # tests/test_app.py
 import json
+import socket
 import tempfile
 import unittest
 import uuid
@@ -94,6 +95,152 @@ class TestApp(unittest.TestCase):
             "font-variant-numeric: tabular-nums",
         ):
             self.assertIn(required, html)
+
+    def test_ui_html_has_chrome_sync_controls_and_setup_modal(self):
+        ui_path = Path(__file__).resolve().parent.parent / "roblox_alt_manager" / "ui.html"
+        html = ui_path.read_text(encoding="utf-8")
+        for required in (
+            'id="toggle-chrome-sync"',
+            'id="chrome-sync-dot"',
+            'id="btn-chrome-setup"',
+            "export_chrome_extension",
+            "showChromeSetupModal",
+            'ev.type === "chrome_sync"',
+            "open_chrome_extension_folder",
+            "copy_chrome_extension_path",
+        ):
+            self.assertIn(required, html)
+
+    def test_bridge_api_chrome_sync_toggle_export_and_port_conflict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vpath = Path(tmp) / "v.json"
+            ext_dir = Path(tmp) / "ext"
+            # Pick a free ephemeral port
+            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            probe.bind(("127.0.0.1", 0))
+            free_port = probe.getsockname()[1]
+            probe.close()
+
+            v = Vault(vpath)
+            v.chrome_sync_port = free_port
+            v.save()
+            guard = MultiInstanceGuard(mutex_names=(f"TestAppChrome_{uuid.uuid4().hex}",))
+            api = BridgeAPI(
+                vault=v,
+                guard=guard,
+                auto_load_adapters=False,
+                enable_avatars=False,
+                chrome_extension_dir=ext_dir,
+            )
+            try:
+                st0 = api.get_state()
+                self.assertFalse(st0["chrome_sync_enabled"])
+                self.assertFalse(st0["chrome_sync_connected"])
+
+                res_on = api.set_chrome_sync_enabled(True)
+                self.assertTrue(res_on["ok"])
+                self.assertTrue(res_on["chrome_sync_enabled"])
+                self.assertTrue(Vault(vpath).chrome_sync_enabled)
+                self.assertIsNotNone(api._chrome_bridge)
+                self.assertTrue(api._chrome_bridge.is_running)
+
+                res_exp = api.export_chrome_extension()
+                self.assertTrue(res_exp["ok"])
+                self.assertTrue((ext_dir / "manifest.json").is_file())
+                self.assertTrue((ext_dir / "background.js").is_file())
+                self.assertTrue((ext_dir / "config.js").is_file())
+
+                res_off = api.set_chrome_sync_enabled(False)
+                self.assertTrue(res_off["ok"])
+                self.assertFalse(res_off["chrome_sync_enabled"])
+
+                # Port conflict: bind free_port externally, then toggle ON -> graceful Offline warning
+                blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    blocker.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                blocker.bind(("127.0.0.1", free_port))
+                blocker.listen(1)
+                try:
+                    res_conf = api.set_chrome_sync_enabled(True)
+                    self.assertTrue(res_conf["ok"])
+                    self.assertTrue(res_conf["chrome_sync_enabled"])
+                    self.assertFalse(res_conf["chrome_sync_connected"])
+                    self.assertTrue(bool(res_conf.get("warning")))
+                finally:
+                    blocker.close()
+
+                # When chrome_sync_enabled is True and bridge stopped/missing, export_chrome_extension ensures bridge starts.
+                api._stop_chrome_bridge()
+                self.assertIsNone(api._chrome_bridge)
+                res_reexp = api.export_chrome_extension()
+                self.assertTrue(res_reexp["ok"])
+                self.assertIsNotNone(api._chrome_bridge)
+                self.assertTrue(api._chrome_bridge.is_running)
+            finally:
+                api.shutdown()
+
+    def test_ui_html_setup_button_enables_chrome_sync_before_modal(self):
+        ui_path = Path(__file__).resolve().parent.parent / "roblox_alt_manager" / "ui.html"
+        html = ui_path.read_text(encoding="utf-8")
+        idx = html.index('document.getElementById("btn-chrome-setup").onclick')
+        block = html[idx : idx + 650]
+        self.assertIn("set_chrome_sync_enabled(true)", block)
+
+        busy_idx = html.index("function setBusy(busy)")
+        busy_block = html[busy_idx : busy_idx + 250]
+        self.assertIn("renderChromeSyncState();", busy_block)
+
+    def test_bridge_api_blocks_and_cancels_friends_during_workflow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vpath = Path(tmp) / "v.json"
+            vault = Vault(vpath)
+            vault.add_account("AltOne", "cookie-one")
+            guard = MultiInstanceGuard(mutex_names=(f"TestAppCancel_{uuid.uuid4().hex}",))
+            api = BridgeAPI(
+                vault=vault,
+                guard=guard,
+                auto_load_adapters=False,
+                enable_avatars=False,
+            )
+            try:
+                api._busy = True
+                self.assertEqual(api.load_friends(), {"ok": False, "busy": True})
+                api._friends_entries = [object()]  # type: ignore[list-item]
+                self.assertEqual(api.refresh_friends_presence(), {"ok": False, "busy": True})
+                api._busy = False
+                api._friends_entries = []
+
+                import threading
+                import time
+
+                started = threading.Event()
+                logs: list[str] = []
+                emitted: list[str] = []
+
+                def slow_agg(accounts, **kwargs):
+                    ev = kwargs.get("cancel_event")
+                    started.set()
+                    if ev is not None:
+                        ev.wait(timeout=2.0)
+                    return [], ["AltOne: transient DNS error"]
+
+                with patch("roblox_alt_manager.app.friends.aggregate_friends", side_effect=slow_agg), patch.object(
+                    api, "_log", side_effect=lambda txt, lvl="": logs.append(txt)
+                ), patch.object(
+                    api, "_emit", side_effect=lambda t, **kw: emitted.append(t)
+                ):
+                    r = api.load_friends()
+                    self.assertTrue(r["ok"])
+                    self.assertTrue(started.wait(timeout=1.0))
+                    api._cancel_friends_work()
+                    for _ in range(50):
+                        if not api._friends_loading:
+                            break
+                        time.sleep(0.02)
+                self.assertFalse(any("[Friends]" in line for line in logs))
+                self.assertIn("friends_cancelled", emitted)
+            finally:
+                api.shutdown()
 
     def test_bridge_api_account_crud_and_custom_launcher(self):
         with tempfile.TemporaryDirectory() as tmp:

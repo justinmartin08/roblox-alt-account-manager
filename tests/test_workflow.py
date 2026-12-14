@@ -579,6 +579,112 @@ class TestWorkflow(unittest.TestCase):
                 self.assertEqual(vault.active_account_id, acc_id)
                 self.assertEqual(len(spawned), 1)
 
+    def test_clean_switch_and_clean_launch_chrome_sync_and_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault, tmac_path, acc_id = self._make_vault_and_tmac(tmp)
+            exe = Path(tmp) / "RobloxPlayerBeta.exe"
+            exe.write_bytes(b"MZ")
+            launcher = LauncherInfo("roblox", "Official Roblox", "roblox", exe)
+            synced_calls: list[str | None] = []
+
+            def make_deps(sync_fn):
+                return WorkflowDeps(
+                    is_admin=lambda: False,
+                    list_roblox=lambda: [],
+                    kill_roblox=lambda: [],
+                    validate_local_storage=lambda: Path(tmp) / "Roblox" / "LocalStorage",
+                    wipe_local_storage=lambda skip_locked=False: (Path(tmp) / "Roblox" / "LocalStorage", 1),
+                    get_adapter=lambda name: AdapterInfo(name=name, status="Up", mac="02:AA:BB:CC:DD:EE"),
+                    rotate_mac=lambda _p, _a: ("02:AA:BB:CC:DD:EE", "02:11:22:33:44:55"),
+                    mint_ticket=lambda _c: "TICKET_CS",
+                    spawn_launcher=lambda l, uri: [str(l.exe_path)],
+                    sync_chrome=sync_fn,
+                )
+
+            # 1. Disabled -> never called
+            updates_off = run_clean_switch(
+                vault=vault,
+                adapter_name="Wi-Fi",
+                tmac_path=tmac_path,
+                account_id=acc_id,
+                launcher=launcher,
+                chrome_sync_enabled=False,
+                deps=make_deps(lambda c: synced_calls.append(c) or (True, "ok")),
+            )
+            self.assertEqual(synced_calls, [])
+            self.assertFalse(any(u.name == "Sync Chrome Web" for u in updates_off))
+
+            # 2. Dry run -> skipped, not called
+            updates_dry = run_clean_switch(
+                vault=vault,
+                adapter_name="Wi-Fi",
+                tmac_path=tmac_path,
+                account_id=acc_id,
+                dry_run=True,
+                launcher=launcher,
+                chrome_sync_enabled=True,
+                deps=make_deps(lambda c: synced_calls.append(c) or (True, "ok")),
+            )
+            self.assertEqual(synced_calls, [])
+            dry_cs = [u for u in updates_dry if u.name == "Sync Chrome Web"][0]
+            self.assertEqual(dry_cs.status, "skipped")
+
+            # 3. Clean Switch -> passes decrypted cookie
+            updates_sw = run_clean_switch(
+                vault=vault,
+                adapter_name="Wi-Fi",
+                tmac_path=tmac_path,
+                account_id=acc_id,
+                launcher=launcher,
+                chrome_sync_enabled=True,
+                deps=make_deps(lambda c: synced_calls.append(c) or (True, "Synced Roblox Web session in Chrome")),
+            )
+            self.assertEqual(synced_calls, ["secret-cookie-abc"])
+            sw_cs = [u for u in updates_sw if u.name == "Sync Chrome Web"][0]
+            self.assertEqual(sw_cs.status, "ok")
+
+            # 4. Clean Launch -> passes None (clear)
+            synced_calls.clear()
+            updates_cl = run_clean_switch(
+                vault=vault,
+                adapter_name="Wi-Fi",
+                tmac_path=tmac_path,
+                clean_launch=True,
+                launcher=launcher,
+                chrome_sync_enabled=True,
+                deps=make_deps(lambda c: synced_calls.append(c) or (True, "Cleared Roblox Web cookies in Chrome")),
+            )
+            self.assertEqual(synced_calls, [None])
+            cl_cs = [u for u in updates_cl if u.name == "Sync Chrome Web"][0]
+            self.assertEqual(cl_cs.status, "ok")
+
+            # 5. Disconnected / exception -> non-fatal skipped warning, never blocks desktop launch
+            updates_disc = run_clean_switch(
+                vault=vault,
+                adapter_name="Wi-Fi",
+                tmac_path=tmac_path,
+                account_id=acc_id,
+                launcher=launcher,
+                chrome_sync_enabled=True,
+                deps=make_deps(lambda _c: (False, "Chrome extension not connected — desktop launch continued")),
+            )
+            disc_cs = [u for u in updates_disc if u.name == "Sync Chrome Web"][0]
+            self.assertEqual(disc_cs.status, "skipped")
+            self.assertIn("not connected", disc_cs.detail)
+
+            updates_err = run_clean_switch(
+                vault=vault,
+                adapter_name="Wi-Fi",
+                tmac_path=tmac_path,
+                account_id=acc_id,
+                launcher=launcher,
+                chrome_sync_enabled=True,
+                deps=make_deps(lambda _c: (_ for _ in ()).throw(RuntimeError("boom secret-cookie-abc"))),
+            )
+            err_cs = [u for u in updates_err if u.name == "Sync Chrome Web"][0]
+            self.assertEqual(err_cs.status, "skipped")
+            self.assertNotIn("secret-cookie-abc", err_cs.detail)
+
 
 if __name__ == "__main__":
     unittest.main()

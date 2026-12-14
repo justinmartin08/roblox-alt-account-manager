@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 import urllib.request
 from dataclasses import dataclass, field
@@ -302,13 +303,22 @@ def aggregate_friends(
     user_id_cache: dict[str, int] | None = None,
     pace_seconds: float = 0.65,
     sleep_fn: Callable[[float], None] = time.sleep,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[list[FriendEntry], list[str]]:
     merged: dict[int, FriendEntry] = {}
     warnings: list[str] = []
 
     for idx, (acc_name, cookie) in enumerate(accounts):
+        if cancel_event is not None and cancel_event.is_set():
+            break
         if idx > 0 and pace_seconds > 0:
-            sleep_fn(pace_seconds)
+            if cancel_event is not None and sleep_fn is time.sleep:
+                if cancel_event.wait(pace_seconds):
+                    break
+            else:
+                sleep_fn(pace_seconds)
+                if cancel_event is not None and cancel_event.is_set():
+                    break
         cache_key = (
             hashlib.sha256(roblox_auth._normalize_cookie(cookie).encode("utf-8")).hexdigest()
             if user_id_cache is not None
@@ -325,6 +335,8 @@ def aggregate_friends(
             friend_ids = [int(f["id"]) for f in raw_friends if isinstance(f.get("id"), int)]
             presences = fetch_presences(friend_ids, cookie, opener=opener, sleep_fn=sleep_fn)
         except EndpointHTTPError as err:
+            if cancel_event is not None and cancel_event.is_set():
+                break
             if err.code == 401:
                 if user_id_cache is not None and cache_key is not None:
                     user_id_cache.pop(cache_key, None)
@@ -333,6 +345,8 @@ def aggregate_friends(
                 warnings.append(f"{acc_name}: Roblox API error ({err.endpoint}: HTTP {err.code})")
             continue
         except Exception as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                break
             warnings.append(f"{acc_name}: {exc}")
             continue
 
@@ -367,16 +381,18 @@ def aggregate_friends(
                 _merge_presence_into_entry(existing, pres)
 
     missing_ids = [uid for uid, e in merged.items() if not e.username]
-    if missing_ids:
+    if missing_ids and not (cancel_event is not None and cancel_event.is_set()):
         try:
             profiles = fetch_users_by_ids(missing_ids, opener=opener, sleep_fn=sleep_fn)
             for uid in missing_ids:
                 if uid in profiles:
                     merged[uid].username, merged[uid].display_name = profiles[uid]
         except EndpointHTTPError as err:
-            warnings.append(f"User lookup: Roblox API error ({err.endpoint}: HTTP {err.code})")
+            if not (cancel_event is not None and cancel_event.is_set()):
+                warnings.append(f"User lookup: Roblox API error ({err.endpoint}: HTTP {err.code})")
         except Exception as exc:
-            warnings.append(f"User lookup: {exc}")
+            if not (cancel_event is not None and cancel_event.is_set()):
+                warnings.append(f"User lookup: {exc}")
 
     for e in merged.values():
         if not e.username:
@@ -398,6 +414,7 @@ def refresh_friends_presence(
     *,
     pace_seconds: float = 0.15,
     sleep_fn: Callable[[float], None] = time.sleep,
+    cancel_event: threading.Event | None = None,
 ) -> list[FriendEntry]:
     """Refresh only presence/game/server fields for known friends without hitting /friends."""
     acc_to_fids: dict[str, list[int]] = {}
@@ -412,11 +429,21 @@ def refresh_friends_presence(
 
     per_friend_presences: dict[int, list[dict]] = {}
     for idx, (acc_name, fids) in enumerate(acc_to_fids.items()):
+        if cancel_event is not None and cancel_event.is_set():
+            break
         if idx > 0 and pace_seconds > 0:
-            sleep_fn(pace_seconds)
+            if cancel_event is not None and sleep_fn is time.sleep:
+                if cancel_event.wait(pace_seconds):
+                    break
+            else:
+                sleep_fn(pace_seconds)
+                if cancel_event is not None and cancel_event.is_set():
+                    break
         try:
             pres_map = fetch_presences(fids, accounts_by_name[acc_name], opener=opener, sleep_fn=sleep_fn)
         except Exception:
+            if cancel_event is not None and cancel_event.is_set():
+                break
             continue
         for uid, pres in pres_map.items():
             per_friend_presences.setdefault(uid, []).append(pres)

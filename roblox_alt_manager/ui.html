@@ -644,6 +644,53 @@
     animation: none;
   }
   #accounts-count, #friends-count, .log-box { font-variant-numeric: tabular-nums; }
+  .chrome-sync-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--card-border);
+    background: #18181c;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .chrome-sync-pill .cs-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #52525b;
+    flex-shrink: 0;
+  }
+  .chrome-sync-pill.connected { color: var(--text); border-color: #2e2e34; }
+  .chrome-sync-pill.connected .cs-dot { background: var(--ok); }
+  .chrome-sync-pill.err { color: var(--err); border-color: rgba(248, 113, 113, 0.35); }
+  .chrome-sync-pill.err .cs-dot { background: var(--err); }
+  .chrome-path-box {
+    background: #0e0e10;
+    border: 1px solid var(--input-border);
+    border-radius: 7px;
+    padding: 8px 10px;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 11.5px;
+    color: var(--text);
+    word-break: break-all;
+    user-select: text;
+    margin-bottom: 10px;
+  }
+  .chrome-steps {
+    margin: 0 0 12px 18px;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.55;
+  }
+  .chrome-steps code {
+    color: var(--text);
+    background: #1b1b1f;
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
   .modal h3 { font-size: 14px; font-weight: 600; margin-bottom: 12px; }
   .modal p { font-size: 12.5px; color: var(--muted); line-height: 1.45; margin-bottom: 14px; white-space: pre-line; }
   .modal-field { margin-bottom: 10px; }
@@ -751,6 +798,15 @@
           <span class="pill"></span>
           <span>Use TMAC</span>
         </button>
+        <button type="button" class="toggle-wrap compact-toggle" id="toggle-chrome-sync" role="switch" aria-checked="false" title="Sync account switches and clean launches to Roblox Web in Google Chrome">
+          <span class="pill"></span>
+          <span>Sync Chrome</span>
+        </button>
+        <span class="chrome-sync-pill" id="chrome-sync-dot" title="Chrome extension connection status">
+          <span class="cs-dot" aria-hidden="true"></span>
+          <span id="chrome-sync-label">Offline</span>
+        </span>
+        <button class="btn sm" id="btn-chrome-setup" title="Export unpacked Chrome extension and view 1-step setup">Setup</button>
         <button class="btn sm header-spacer admin-btn" id="btn-elevate" style="display:none;" title="Relaunch as Administrator once so TMAC runs silently without UAC prompts">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
           Run as Admin
@@ -939,6 +995,11 @@ const state = {
   multi_instance: false,
   tmac_enabled: true,
   tmac_available: true,
+  chrome_sync_enabled: false,
+  chrome_sync_connected: false,
+  chrome_sync_port: 18423,
+  chrome_sync_error: "",
+  chrome_extension_dir: "",
   log_height: LOG_DEFAULT_H,
   log_fullscreen: false,
   log_dragging: false,
@@ -1294,6 +1355,7 @@ function setBusy(busy) {
     el.disabled = busy;
   });
   renderTmacState();
+  renderChromeSyncState();
 }
 
 function updateRowHighlight(container, rowClass, selectedEl) {
@@ -1613,6 +1675,35 @@ function renderFriends() {
   });
 }
 
+function renderChromeSyncState() {
+  const btn = document.getElementById("toggle-chrome-sync");
+  if (btn) {
+    btn.classList.toggle("on", state.chrome_sync_enabled);
+    btn.setAttribute("aria-checked", state.chrome_sync_enabled ? "true" : "false");
+    btn.disabled = state.busy;
+  }
+  const pill = document.getElementById("chrome-sync-dot");
+  const lbl = document.getElementById("chrome-sync-label");
+  if (pill && lbl) {
+    pill.style.display = state.chrome_sync_enabled ? "inline-flex" : "none";
+    pill.classList.toggle("connected", state.chrome_sync_connected);
+    pill.classList.toggle("err", Boolean(state.chrome_sync_error) && !state.chrome_sync_connected);
+    lbl.textContent = state.chrome_sync_connected ? "Connected" : (state.chrome_sync_error ? "Port Busy" : "Offline");
+    pill.title = state.chrome_sync_error || (state.chrome_sync_connected ? "Chrome extension connected" : "Waiting for Chrome extension");
+  }
+  const modalBadge = document.getElementById("chrome-modal-status");
+  if (modalBadge) {
+    modalBadge.classList.toggle("connected", state.chrome_sync_connected);
+    modalBadge.classList.toggle("err", Boolean(state.chrome_sync_error) && !state.chrome_sync_connected);
+    const mLbl = document.getElementById("chrome-modal-status-label");
+    if (mLbl) {
+      mLbl.textContent = state.chrome_sync_connected
+        ? "Connected to Chrome"
+        : (state.chrome_sync_error || "Offline — waiting for Chrome extension");
+    }
+  }
+}
+
 function renderToggles() {
   const dryEl = document.getElementById("toggle-dry-run");
   dryEl.classList.toggle("on", state.dry_run);
@@ -1627,6 +1718,7 @@ function renderToggles() {
   sfxBtn.classList.toggle("sfx-off", !state.sfx_enabled);
   sfxBtn.title = state.sfx_enabled ? "SFX: On (click to mute)" : "SFX: Off (click to enable)";
   renderTmacState();
+  renderChromeSyncState();
 }
 
 function renderAdminButton() {
@@ -1679,7 +1771,7 @@ function startFriendsPolling() {
       stopFriendsPolling();
       return;
     }
-    if (!state.friends_loading && state.friends_loaded_once) {
+    if (!state.busy && !state.friends_loading && state.friends_loaded_once) {
       api().refresh_friends_presence();
     }
   }, 35000);
@@ -1702,6 +1794,11 @@ function applyFullState(s) {
   state.multi_instance = Boolean(s.multi_instance);
   if (typeof s.tmac_enabled === "boolean") state.tmac_enabled = s.tmac_enabled;
   if (typeof s.tmac_available === "boolean") state.tmac_available = s.tmac_available;
+  if (typeof s.chrome_sync_enabled === "boolean") state.chrome_sync_enabled = s.chrome_sync_enabled;
+  if (typeof s.chrome_sync_connected === "boolean") state.chrome_sync_connected = s.chrome_sync_connected;
+  if (typeof s.chrome_sync_port === "number") state.chrome_sync_port = s.chrome_sync_port;
+  if (typeof s.chrome_sync_error === "string") state.chrome_sync_error = s.chrome_sync_error;
+  if (typeof s.chrome_extension_dir === "string") state.chrome_extension_dir = s.chrome_extension_dir;
   if (typeof s.log_height === "number" && Number.isFinite(s.log_height)) {
     state.log_height = s.log_height;
     if (!state.log_fullscreen && !state.log_dragging) applyLogHeight(state.log_height, false);
@@ -1745,6 +1842,63 @@ window.addEventListener("keydown", (e) => {
     setLogFullscreen(false, { restoreFocus: true });
   }
 });
+
+function showChromeSetupModal(extPath = "") {
+  const folder = extPath || state.chrome_extension_dir || "";
+  openModal((box) => {
+    const h = document.createElement("h3");
+    h.textContent = "Chrome Web Sync Setup";
+
+    const status = document.createElement("div");
+    status.id = "chrome-modal-status";
+    status.className = "chrome-sync-pill" + (state.chrome_sync_connected ? " connected" : (state.chrome_sync_error ? " err" : ""));
+    status.style.marginBottom = "10px";
+    const dot = document.createElement("span");
+    dot.className = "cs-dot";
+    const slbl = document.createElement("span");
+    slbl.id = "chrome-modal-status-label";
+    slbl.textContent = state.chrome_sync_connected
+      ? "Connected to Chrome"
+      : (state.chrome_sync_error || "Offline — waiting for Chrome extension");
+    status.append(dot, slbl);
+
+    const steps = document.createElement("ol");
+    steps.className = "chrome-steps";
+    steps.innerHTML =
+      "<li>Open <code>chrome://extensions</code> in Google Chrome.</li>" +
+      "<li>Enable <strong>Developer mode</strong> (top-right toggle).</li>" +
+      "<li>Click <strong>Load unpacked</strong> and pick the folder below:</li>";
+
+    const pathBox = document.createElement("div");
+    pathBox.className = "chrome-path-box";
+    pathBox.textContent = folder;
+
+    const actions = document.createElement("div");
+    actions.className = "modal-actions split";
+    const copyBtn = document.createElement("button");
+    copyBtn.className = "btn";
+    copyBtn.textContent = "Copy Path";
+    copyBtn.onclick = async () => {
+      const r = await api().copy_chrome_extension_path();
+      if (r && r.ok) { sfx.success(); copyBtn.textContent = "Copied"; }
+      else sfx.error();
+    };
+    const openBtn = document.createElement("button");
+    openBtn.className = "btn spacer";
+    openBtn.textContent = "Open Folder";
+    openBtn.onclick = async () => {
+      sfx.click();
+      await api().open_chrome_extension_folder();
+    };
+    const doneBtn = document.createElement("button");
+    doneBtn.className = "btn primary";
+    doneBtn.textContent = "Done";
+    doneBtn.onclick = () => { sfx.click(); closeModal(); };
+    actions.append(copyBtn, openBtn, doneBtn);
+
+    box.append(h, status, steps, pathBox, actions);
+  });
+}
 
 function showInfoModal(title, message, isError = false) {
   if (isError) sfx.error();
@@ -2036,6 +2190,12 @@ window.__ramEvent = function (ev) {
   } else if (ev.type === "roblox_status") {
     state.roblox_running = Boolean(ev.running);
     renderCleanLaunchLabel();
+  } else if (ev.type === "chrome_sync") {
+    const wasConn = state.chrome_sync_connected;
+    state.chrome_sync_connected = Boolean(ev.connected);
+    state.chrome_sync_error = String(ev.error || "");
+    renderChromeSyncState();
+    if (!wasConn && state.chrome_sync_connected) sfx.success();
   } else if (ev.type === "friends") {
     state.friends_loading = false;
     state.friends_loaded_once = true;
@@ -2051,6 +2211,9 @@ window.__ramEvent = function (ev) {
     state.friends = ev.friends || state.friends;
     state.friends_last_updated = new Date().toTimeString().slice(0, 8);
     state.avatars = Object.assign(state.avatars, ev.avatars || {});
+    if (document.getElementById("friends-backdrop").classList.contains("open")) renderFriends();
+  } else if (ev.type === "friends_cancelled") {
+    state.friends_loading = false;
     if (document.getElementById("friends-backdrop").classList.contains("open")) renderFriends();
   }
 };
@@ -2205,6 +2368,39 @@ window.addEventListener("pywebviewready", async () => {
       if (state.tmac_enabled) sfx.toggleOn(); else sfx.toggleOff();
       renderToggles();
     }
+  };
+  document.getElementById("toggle-chrome-sync").onclick = async () => {
+    const next = !state.chrome_sync_enabled;
+    const res = await api().set_chrome_sync_enabled(next);
+    if (res && res.ok) {
+      state.chrome_sync_enabled = Boolean(res.chrome_sync_enabled);
+      state.chrome_sync_connected = Boolean(res.chrome_sync_connected);
+      state.chrome_sync_error = String(res.chrome_sync_error || "");
+      if (state.chrome_sync_enabled) sfx.toggleOn(); else sfx.toggleOff();
+      renderToggles();
+      if (state.chrome_sync_enabled && !state.chrome_sync_connected) {
+        const exp = await api().export_chrome_extension();
+        if (exp && exp.ok) {
+          state.chrome_extension_dir = exp.path;
+          showChromeSetupModal(exp.path);
+        }
+      }
+    }
+  };
+  document.getElementById("btn-chrome-setup").onclick = async () => {
+    sfx.click();
+    if (!state.chrome_sync_enabled) {
+      const res = await api().set_chrome_sync_enabled(true);
+      if (res && res.ok) {
+        state.chrome_sync_enabled = Boolean(res.chrome_sync_enabled);
+        state.chrome_sync_connected = Boolean(res.chrome_sync_connected);
+        state.chrome_sync_error = String(res.chrome_sync_error || "");
+        renderToggles();
+      }
+    }
+    const exp = await api().export_chrome_extension();
+    if (exp && exp.ok) state.chrome_extension_dir = exp.path;
+    showChromeSetupModal(exp && exp.path ? exp.path : "");
   };
   document.getElementById("launcher-select").onchange = async (e) => {
     sfx.click();

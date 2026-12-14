@@ -280,6 +280,56 @@ class TestFriends(unittest.TestCase):
         self.assertEqual(updated[0].place_id, "555")
         self.assertEqual(updated[1].presence_type, 1)
 
+    def test_aggregate_friends_and_presence_abort_cleanly_on_cancel(self):
+        import threading
+
+        cancel = threading.Event()
+        called_accounts: list[str] = []
+
+        def fake_opener(req, timeout=15):
+            url = req.full_url
+            cookie = dict(req.header_items()).get("Cookie", "")
+            called_accounts.append(cookie)
+            if "cookieA" in cookie:
+                if "users/authenticated" in url:
+                    return _FakeResp({"id": 1})
+                if "/users/1/friends" in url:
+                    cancel.set()
+                    raise OSError("network dropped during TMAC")
+            raise AssertionError(f"Should not query second account after cancel: {url}")
+
+        entries, warnings = friends.aggregate_friends(
+            [("AccA", "cookieA"), ("AccB", "cookieB")],
+            opener=fake_opener,
+            pace_seconds=0,
+            cancel_event=cancel,
+        )
+        self.assertEqual(entries, [])
+        self.assertEqual(warnings, [])
+        self.assertFalse(any("cookieB" in c for c in called_accounts))
+
+        cancel2 = threading.Event()
+        pres_calls: list[str] = []
+
+        def fake_pres_opener(req, timeout=15):
+            cookie = dict(req.header_items()).get("Cookie", "")
+            pres_calls.append(cookie)
+            cancel2.set()
+            return _FakeResp({"userPresences": []})
+
+        seeded = [
+            friends.FriendEntry(user_id=10, username="A", display_name="A", friended_by=["AccA"]),
+            friends.FriendEntry(user_id=20, username="B", display_name="B", friended_by=["AccB"]),
+        ]
+        friends.refresh_friends_presence(
+            seeded,
+            {"AccA": "cA", "AccB": "cB"},
+            opener=fake_pres_opener,
+            pace_seconds=0,
+            cancel_event=cancel2,
+        )
+        self.assertEqual(len(pres_calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,11 +13,11 @@ from typing import Any, Callable
 
 import webview
 
-from . import avatars, cleaner, friends, icons, launchers, multi_instance, network, roblox_auth
+from . import avatars, chrome_sync, cleaner, friends, icons, launchers, multi_instance, network, roblox_auth
 from .launchers import LauncherInfo
 from .multi_instance import MultiInstanceGuard
 from .vault import DEFAULT_TMAC_PATH, Vault
-from .workflow import StepUpdate, WorkflowError, run_clean_switch, run_preflight
+from .workflow import StepUpdate, WorkflowDeps, WorkflowError, run_clean_switch, run_preflight
 
 _CF_UNICODETEXT = 13
 _GMEM_MOVEABLE = 0x0002
@@ -79,6 +79,7 @@ class BridgeAPI:
         guard: MultiInstanceGuard | None = None,
         auto_load_adapters: bool = True,
         enable_avatars: bool = True,
+        chrome_extension_dir: Path | None = None,
     ) -> None:
         self._vault = vault if vault is not None else Vault()
         self._guard = guard if guard is not None else MultiInstanceGuard()
@@ -89,8 +90,10 @@ class BridgeAPI:
         self._busy_lock = threading.Lock()
         self._friends_loading = False
         self._friends_lock = threading.Lock()
+        self._friends_cancel: threading.Event | None = None
         self._friends_entries: list[friends.FriendEntry] = []
         self._avatar_gen = 0
+        self._avatar_uri_cache: dict[str, str] = {}
         self._friend_user_id_cache: dict[str, int] = {}
         self._watch_cancel: threading.Event | None = None
         self._last_launch_monotonic: float = 0.0
@@ -101,10 +104,17 @@ class BridgeAPI:
         self._icon_cache: dict[str, str] = {}
         self._auto_load_adapters = auto_load_adapters
         self._enable_avatars = enable_avatars
+        self._chrome_ext_dir = (
+            Path(chrome_extension_dir) if chrome_extension_dir is not None else chrome_sync.default_extension_dir()
+        )
+        self._chrome_bridge: chrome_sync.ChromeSyncBridge | None = None
+        self._chrome_sync_error: str = ""
 
         self._detect_and_select_launcher()
         if self._vault.multi_instance:
             self._guard.enable()
+        if self._vault.chrome_sync_enabled:
+            self._start_chrome_bridge()
 
     def attach_window(self, window: webview.Window) -> None:
         self._window = window
@@ -179,12 +189,17 @@ class BridgeAPI:
                 status = "Pass Only"
             rows.append({"id": acc.id, "name": acc.name, "status": status})
             if self._enable_avatars:
-                try:
-                    cached = avatars.get_cached_avatar_data_uri(acc.name)
-                    if cached:
-                        av_map[acc.name.lower()] = cached
-                except Exception:
-                    pass
+                key = acc.name.lower()
+                cached = self._avatar_uri_cache.get(key)
+                if not cached:
+                    try:
+                        cached = avatars.get_cached_avatar_data_uri(acc.name)
+                        if cached:
+                            self._avatar_uri_cache[key] = cached
+                    except Exception:
+                        cached = None
+                if cached:
+                    av_map[key] = cached
         return rows, av_map
 
     def _has_running_roblox(self) -> bool:
@@ -242,6 +257,11 @@ class BridgeAPI:
             "multi_instance": bool(self._vault.multi_instance),
             "sfx_enabled": bool(self._vault.sfx_enabled),
             "log_height": int(self._vault.log_height),
+            "chrome_sync_enabled": bool(self._vault.chrome_sync_enabled),
+            "chrome_sync_connected": bool(self._chrome_bridge and self._chrome_bridge.is_connected),
+            "chrome_sync_port": int(self._vault.chrome_sync_port),
+            "chrome_sync_error": self._chrome_sync_error,
+            "chrome_extension_dir": str(self._chrome_ext_dir),
             "is_admin": network.is_admin(),
             "roblox_running": roblox_running,
         }
@@ -252,13 +272,18 @@ class BridgeAPI:
         return self._build_state(running)
 
     def _fetch_avatars_async(self) -> None:
+        if self._busy or self._closing:
+            return
         names = [a.name for a in self._vault.list_accounts()]
         if not names:
             return
 
         def worker() -> None:
+            if self._busy or self._closing:
+                return
             fetched = avatars.fetch_avatars_batch(names)
             if fetched and not self._closing:
+                self._avatar_uri_cache.update(fetched)
                 self._emit("avatars", avatars=fetched)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -512,6 +537,94 @@ class BridgeAPI:
         self._vault.save()
         return {"ok": True, "sfx_enabled": val}
 
+    def _on_chrome_sync_status(self, connected: bool) -> None:
+        self._emit("chrome_sync", connected=bool(connected), error=self._chrome_sync_error)
+
+    def _start_chrome_bridge(self) -> tuple[bool, str]:
+        if self._chrome_bridge is not None and self._chrome_bridge.is_running:
+            return True, ""
+        token = self._vault.get_or_create_chrome_sync_token()
+        bridge = chrome_sync.ChromeSyncBridge(
+            token=token,
+            port=self._vault.chrome_sync_port,
+            on_status_change=self._on_chrome_sync_status,
+        )
+        ok, msg = bridge.start()
+        if not ok:
+            self._chrome_bridge = None
+            self._chrome_sync_error = msg
+            self._log(f"[Chrome Sync] {msg}", "skipped")
+            self._emit("chrome_sync", connected=False, error=msg)
+            return False, msg
+        self._chrome_bridge = bridge
+        self._chrome_sync_error = ""
+        self._emit("chrome_sync", connected=bridge.is_connected, error="")
+        return True, ""
+
+    def _stop_chrome_bridge(self) -> None:
+        bridge = self._chrome_bridge
+        self._chrome_bridge = None
+        if bridge is not None:
+            bridge.stop()
+
+    def set_chrome_sync_enabled(self, enabled: bool) -> dict[str, Any]:
+        val = bool(enabled)
+        self._vault.chrome_sync_enabled = val
+        self._vault.save()
+        warning = ""
+        if val:
+            ok, msg = self._start_chrome_bridge()
+            if not ok:
+                warning = msg
+            else:
+                self._log("[Chrome Sync] Enabled — waiting for Chrome extension connection.", "ok")
+        else:
+            self._stop_chrome_bridge()
+            self._chrome_sync_error = ""
+            self._emit("chrome_sync", connected=False, error="")
+            self._log("[Chrome Sync] Disabled.", "skipped")
+        return {
+            "ok": True,
+            "chrome_sync_enabled": val,
+            "chrome_sync_connected": bool(self._chrome_bridge and self._chrome_bridge.is_connected),
+            "chrome_sync_error": self._chrome_sync_error,
+            "warning": warning,
+        }
+
+    def export_chrome_extension(self) -> dict[str, Any]:
+        try:
+            token = self._vault.get_or_create_chrome_sync_token()
+            dest = chrome_sync.export_chrome_extension(
+                self._chrome_ext_dir,
+                self._vault.chrome_sync_port,
+                token,
+            )
+            if self._vault.chrome_sync_enabled and (self._chrome_bridge is None or not self._chrome_bridge.is_running):
+                self._start_chrome_bridge()
+            return {"ok": True, "path": str(dest)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def open_chrome_extension_folder(self) -> dict[str, Any]:
+        res = self.export_chrome_extension()
+        if not res["ok"]:
+            return res
+        try:
+            os.startfile(res["path"])
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return res
+
+    def copy_chrome_extension_path(self) -> dict[str, Any]:
+        res = self.export_chrome_extension()
+        if not res["ok"]:
+            return res
+        try:
+            copy_to_clipboard(res["path"])
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return res
+
     def _serialize_friend_entries(
         self,
         entries: list[friends.FriendEntry],
@@ -540,13 +653,23 @@ class BridgeAPI:
             )
         return serialized, av_map
 
+    def _cancel_friends_work(self) -> None:
+        with self._friends_lock:
+            if self._friends_cancel is not None:
+                self._friends_cancel.set()
+            self._avatar_gen += 1
+
     def load_friends(self) -> dict[str, Any]:
+        if self._busy:
+            return {"ok": False, "busy": True}
         with self._friends_lock:
             if self._friends_loading or self._closing:
                 return {"ok": False, "error": "Friends refresh already in progress."}
             self._friends_loading = True
             self._avatar_gen += 1
             gen = self._avatar_gen
+            cancel = threading.Event()
+            self._friends_cancel = cancel
 
         def worker() -> None:
             try:
@@ -554,6 +677,9 @@ class BridgeAPI:
                 pass_only_count = sum(1 for acc in all_accounts if not acc.cookie_b64)
                 acc_cookies: list[tuple[str, str]] = []
                 for acc in all_accounts:
+                    if cancel.is_set() or self._closing:
+                        self._emit("friends_cancelled")
+                        return
                     if acc.cookie_b64:
                         try:
                             acc_cookies.append((acc.name, self._vault.get_cookie(acc.id)))
@@ -574,7 +700,11 @@ class BridgeAPI:
                 entries, warnings = friends.aggregate_friends(
                     acc_cookies,
                     user_id_cache=self._friend_user_id_cache,
+                    cancel_event=cancel,
                 )
+                if cancel.is_set() or self._closing:
+                    self._emit("friends_cancelled")
+                    return
                 self._friends_entries = list(entries)
                 for w in warnings:
                     self._log(f"[Friends] {w}", "skipped")
@@ -589,7 +719,7 @@ class BridgeAPI:
                     pass_only_count=pass_only_count,
                 )
 
-                if self._enable_avatars and entries and not self._closing:
+                if self._enable_avatars and entries and not self._closing and not cancel.is_set():
                     id_name_pairs = [
                         (f.user_id, f.username)
                         for f in entries
@@ -598,33 +728,44 @@ class BridgeAPI:
                     if id_name_pairs:
                         def fetch_av() -> None:
                             def on_batch(chunk: dict[str, str]) -> None:
-                                if not self._closing and self._avatar_gen == gen:
+                                if not self._closing and not cancel.is_set() and self._avatar_gen == gen:
                                     self._emit("avatars", avatars=chunk)
 
                             avatars.fetch_avatars_by_ids(id_name_pairs, on_batch=on_batch)
 
                         threading.Thread(target=fetch_av, daemon=True).start()
             except Exception as exc:
-                self._emit("friends", friends=[], warnings=[str(exc)])
+                if cancel.is_set() or self._closing:
+                    self._emit("friends_cancelled")
+                else:
+                    self._emit("friends", friends=[], warnings=[str(exc)])
             finally:
                 with self._friends_lock:
+                    if self._friends_cancel is cancel:
+                        self._friends_cancel = None
                     self._friends_loading = False
 
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True}
 
     def refresh_friends_presence(self) -> dict[str, Any]:
+        if self._busy:
+            return {"ok": False, "busy": True}
         with self._friends_lock:
             if self._friends_loading or self._closing or not self._friends_entries:
                 return {"ok": False}
             self._friends_loading = True
             entries_snapshot = list(self._friends_entries)
+            cancel = threading.Event()
+            self._friends_cancel = cancel
 
         def worker() -> None:
             try:
                 acc_map: dict[str, str] = {}
                 needed_names = {name for e in entries_snapshot for name in e.friended_by}
                 for acc in self._vault.list_accounts():
+                    if cancel.is_set() or self._closing:
+                        return
                     if acc.name in needed_names and acc.cookie_b64:
                         try:
                             acc_map[acc.name] = self._vault.get_cookie(acc.id)
@@ -632,7 +773,9 @@ class BridgeAPI:
                             continue
                 if not acc_map:
                     return
-                updated = friends.refresh_friends_presence(entries_snapshot, acc_map)
+                updated = friends.refresh_friends_presence(entries_snapshot, acc_map, cancel_event=cancel)
+                if cancel.is_set() or self._closing:
+                    return
                 self._friends_entries = list(updated)
                 serialized, av_map = self._serialize_friend_entries(updated)
                 self._emit("friends_presence", friends=serialized, avatars=av_map)
@@ -640,6 +783,8 @@ class BridgeAPI:
                 pass
             finally:
                 with self._friends_lock:
+                    if self._friends_cancel is cancel:
+                        self._friends_cancel = None
                     self._friends_loading = False
 
         threading.Thread(target=worker, daemon=True).start()
@@ -788,6 +933,7 @@ class BridgeAPI:
         return {"ok": True}
 
     def restore_mac(self) -> dict[str, Any]:
+        self._cancel_friends_work()
         tmac = self._vault.tmac_path or DEFAULT_TMAC_PATH
         adapter = self._vault.adapter_name or "Wi-Fi"
 
@@ -828,6 +974,7 @@ class BridgeAPI:
                 "error": "No Roblox launcher detected. Click the folder icon next to Launcher to select an .exe.",
             }
         self._stop_session_watcher()
+        self._cancel_friends_work()
         tmac = self._vault.tmac_path or DEFAULT_TMAC_PATH
         adapter = self._vault.adapter_name or "Wi-Fi"
         tmac_enabled = bool(self._vault.tmac_enabled)
@@ -861,6 +1008,14 @@ class BridgeAPI:
                         "skipped",
                     )
             try:
+                def _sync_chrome(cookie: str | None) -> tuple[bool, str]:
+                    bridge = self._chrome_bridge
+                    if bridge is None or not bridge.is_running:
+                        hint = self._chrome_sync_error or "Chrome sync bridge offline"
+                        return False, f"{hint} — desktop launch continued"
+                    res = bridge.sync_cookie(cookie)
+                    return res.ok, res.detail
+
                 run_clean_switch(
                     vault=self._vault,
                     adapter_name=adapter,
@@ -872,8 +1027,10 @@ class BridgeAPI:
                     launcher=launcher,
                     multi_instance=multi,
                     tmac_enabled=tmac_enabled,
+                    chrome_sync_enabled=bool(self._vault.chrome_sync_enabled),
                     game_id=game_id,
                     on_step=on_step,
+                    deps=WorkflowDeps(sync_chrome=_sync_chrome),
                 )
                 self._log(f"=== {mode_label} Complete ===", "ok")
                 self._emit("workflow_result", ok=True, clean_launch=clean_launch)
@@ -884,16 +1041,19 @@ class BridgeAPI:
                     self._emit("state", state=self._build_state(self._has_running_roblox() if self._vault.multi_instance else False))
                 if not dry_run:
                     if tmac_enabled:
-                        try:
-                            found = network.list_adapters()
-                            self._adapters = found
-                            self._emit(
-                                "adapters",
-                                adapters=[{"name": a.name, "status": a.status, "mac": a.mac} for a in found],
-                                adapter_name=adapter,
-                            )
-                        except Exception:
-                            pass
+                        def refresh_nic_bg() -> None:
+                            try:
+                                found = network.list_adapters()
+                                self._adapters = found
+                                self._emit(
+                                    "adapters",
+                                    adapters=[{"name": a.name, "status": a.status, "mac": a.mac} for a in found],
+                                    adapter_name=adapter,
+                                )
+                            except Exception:
+                                pass
+
+                        threading.Thread(target=refresh_nic_bg, daemon=True).start()
                     if clean_launch:
                         self._start_session_watcher()
             except WorkflowError as exc:
@@ -947,6 +1107,8 @@ class BridgeAPI:
     def shutdown(self) -> None:
         self._closing = True
         self._stop_session_watcher()
+        self._cancel_friends_work()
+        self._stop_chrome_bridge()
         self._guard.disable()
 
 

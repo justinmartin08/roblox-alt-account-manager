@@ -1,17 +1,19 @@
 # Roblox Alt Account Manager
 
-A lightweight Windows desktop utility built with `pywebview` (native Edge WebView2) for managing multiple Roblox alternate accounts, launching via Official Roblox / Bloxstrap / Fishstrap, running multiple Roblox instances, and joining cross-account friends through an automated 5-step **Clean Switch** workflow.
+A lightweight Windows desktop utility built with `pywebview` (native Edge WebView2) for managing multiple Roblox alternate accounts, launching via Official Roblox / Bloxstrap / Fishstrap, running multiple Roblox instances, optionally syncing sessions to Roblox Web in Google Chrome, and joining cross-account friends through an automated 5-step **Clean Switch** workflow.
 
 ## Download
 
 Download the standalone Windows executable (`RobloxAltManager.exe`) from the [Latest Release](https://github.com/justinmartin08/roblox-alt-account-manager/releases/latest) — no Python installation required.
 
-> **Note (`v2.0.1`):** `RobloxAltManager.exe` embeds an Administrator (`--uac-admin`) manifest and custom dark feather icon so `TMAC.exe` runs silently without repeated UAC prompts and **Multi-Instance** mode can clear existing Roblox singleton handles automatically.
+> **Note (`v2.1.0`):** `RobloxAltManager.exe` embeds an Administrator (`--uac-admin`) manifest and custom dark feather icon so `TMAC.exe` runs silently without repeated UAC prompts and **Multi-Instance** mode can clear existing Roblox singleton handles automatically.
 
-## What's New in v2.0.1
+## What's New
 
-- **Expandable Workflow Log**: Drag-resize handle (`96px` to dynamic max, double-click or `ArrowUp`/`ArrowDown` keyboard shortcuts, persisted in `vault.json`) plus a fullscreen toggle (`Esc` to exit) preserving live streaming and scroll position.
-- **TMAC Toggle (`Use TMAC`)**: Persisted switch in the **Network & TMAC** header to enable or disable TMAC MAC rotation and TMAC/NIC preflight checks (dims adapter/path controls when off while keeping **Restore MAC** usable if configured).
+- **Chrome Web Sync (Google Chrome)**: Optional **Sync Chrome** toggle + one-click **Setup** exporting a write/clear-only MV3 extension directly from `chrome_sync.py` (bundled inside both the source repo and `RobloxAltManager.exe`) into `%LOCALAPPDATA%\RobloxAltManager\chrome_extension\`. Auto-reconnects on app launch via a silent `/health` pre-probe (zero `chrome://extensions` error spam when closed), swaps `.ROBLOSECURITY` on **Clean Switch**, clears Roblox Web cookies on **Clean Launch**, and falls back non-fatally if offline.
+- **TMAC & Switching Reliability**: Cancels and pauses background Friends/avatar requests during TMAC adapter resets (preventing `getaddrinfo` DNS error spam), verifies real TCP connectivity (`auth.roblox.com:443`) after MAC rotation, caches account avatar URIs in memory, and refreshes network adapters asynchronously after launch.
+- **Expandable Workflow Log (`v2.0.1`)**: Drag-resize handle (`96px` to dynamic max, double-click or `ArrowUp`/`ArrowDown` keyboard shortcuts, persisted in `vault.json`) plus a fullscreen toggle (`Esc` to exit) preserving live streaming and scroll position.
+- **TMAC Toggle (`Use TMAC`, `v2.0.1`)**: Persisted switch in the **Network & TMAC** header to enable or disable TMAC MAC rotation and TMAC/NIC preflight checks (dims adapter/path controls when off while keeping **Restore MAC** usable if configured).
 - **Frameless High-DPI Dark UI (`v2.0.0`)**: Built on native Microsoft Edge WebView2 (`pywebview`), featuring a custom frameless dark titlebar with monochrome feather icon, rounded dark cards, live account search, timestamped monospace Workflow Log, "Silky Smooth" transitions, and procedural "Snappy Pop" Web Audio SFX (with persisted titlebar mute toggle).
 - **Multi-Launcher / Bootstrapper Support**: Auto-detects Official Roblox (`%LOCALAPPDATA%\Roblox\Versions`), Bloxstrap, Fishstrap, and registry protocol handlers, plus custom `.exe` browse/persistence and extracted `.exe` icons.
 - **Cached Roblox Avatar Headshots**: Fetches account and friend avatar headshots asynchronously in the background and caches them locally under `%LOCALAPPDATA%\RobloxAltManager\avatar_cache\` with a clean monochrome fallback offline.
@@ -78,7 +80,17 @@ The built executable will appear at `dist\RobloxAltManager.exe`.
    - Toggle **Dry Run** to preview the 5 workflow steps without making changes, or click **Clean Switch** to run live.
 4. **Restore Original MAC**: Click **Restore MAC** anytime to run `TMAC.exe -n "<adapter>" -m -re -s` and revert to the adapter's hardware MAC.
 
+### Chrome Web Sync Setup & Usage (Optional)
+
+1. Click **Setup** next to **Sync Chrome** in the **Network & TMAC** header. This enables **Sync Chrome** (starting the local bridge on `127.0.0.1:18423`) and exports the unpacked MV3 extension to `%LOCALAPPDATA%\RobloxAltManager\chrome_extension\` — no separate download required.
+2. In Google Chrome, open `chrome://extensions`, turn on **Developer mode** (top-right), click **Load unpacked**, and select `%LOCALAPPDATA%\RobloxAltManager\chrome_extension\`.
+3. The badge next to **Sync Chrome** will flip to **Connected**:
+   - **Clean Switch**: Replaces `.ROBLOSECURITY` / `.RBXIDCHECK` in Chrome with the switched account's cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, `.roblox.com`) and reloads open `roblox.com` tabs.
+   - **Clean Launch (New Account)**: Clears `.ROBLOSECURITY` and `.RBXIDCHECK` in Chrome and reloads open `roblox.com` tabs so Chrome starts logged out too.
+   - **Offline Fallback**: If Chrome or the extension isn't running, the workflow logs a warning and continues the desktop launch normally.
+4. **Local-Only Security**: The bridge binds strictly to `127.0.0.1`, requires `Origin: chrome-extension://` plus a per-install DPAPI-encrypted auth token sent in the first WebSocket frame, never calls Roblox's `/v2/logout` endpoint, and uses write/clear-only cookie permissions (`cookies.get` / `cookies.getAll` are never used).
+
 ## Security Notes
 
-- Your local vault lives outside the repository at `%LOCALAPPDATA%\RobloxAltManager\vault.json` (with cached avatars in `%LOCALAPPDATA%\RobloxAltManager\avatar_cache\`) and is encrypted to your Windows user profile using DPAPI (`CRYPTPROTECT_UI_FORBIDDEN`).
-- Never commit `vault.json`, exported Chrome CSV files, or `.ROBLOSECURITY` cookies to version control.
+- Your local vault lives outside the repository at `%LOCALAPPDATA%\RobloxAltManager\vault.json` (with cached avatars in `%LOCALAPPDATA%\RobloxAltManager\avatar_cache\` and your local Chrome extension config in `%LOCALAPPDATA%\RobloxAltManager\chrome_extension\config.js`), encrypted to your Windows user profile using DPAPI (`CRYPTPROTECT_UI_FORBIDDEN`).
+- Never commit `vault.json`, `config.js`, exported Chrome CSV files, or `.ROBLOSECURITY` cookies to version control.

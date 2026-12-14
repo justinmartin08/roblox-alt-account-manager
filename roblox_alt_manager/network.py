@@ -285,12 +285,17 @@ def wait_for_connectivity(
     port: int = 443,
     timeout: float = 15.0,
     resolver: Callable = socket.getaddrinfo,
+    connector: Callable | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> bool:
     deadline = time.monotonic() + timeout
+    conn_fn = connector if connector is not None else (socket.create_connection if resolver is socket.getaddrinfo else None)
     while True:
         try:
             resolver(host, port)
+            if conn_fn is not None:
+                with conn_fn((host, port), timeout=2.0):
+                    pass
             return True
         except OSError:
             if time.monotonic() >= deadline:

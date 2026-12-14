@@ -156,6 +156,8 @@ class TestMultiInstanceGuard(unittest.TestCase):
             guard.disable()
             proc.kill()
             proc.wait()
+            if proc.stdout:
+                proc.stdout.close()
 
 
 if __name__ == "__main__":

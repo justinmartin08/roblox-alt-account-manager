@@ -206,6 +206,43 @@ class TestDpapiAndVault(unittest.TestCase):
             v.save()
             self.assertEqual(Vault(vault_path).log_height, 240)
 
+    def test_vault_persists_chrome_sync_settings_and_dpapi_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy_path = Path(tmp) / "legacy.json"
+            legacy_path.write_text('{"accounts": []}', encoding="utf-8")
+            legacy = Vault(legacy_path)
+            self.assertFalse(legacy.chrome_sync_enabled)
+            self.assertEqual(legacy.chrome_sync_port, 18423)
+            self.assertEqual(legacy.chrome_sync_token_b64, "")
+
+            vault_path = Path(tmp) / "vault.json"
+            v = Vault(vault_path)
+            t1 = v.get_or_create_chrome_sync_token()
+            self.assertEqual(len(t1), 64)
+            self.assertNotIn(t1, vault_path.read_text(encoding="utf-8"))
+            self.assertEqual(Vault(vault_path).get_or_create_chrome_sync_token(), t1)
+
+            v.chrome_sync_enabled = True
+            v.chrome_sync_port = 19123
+            v.save()
+            reloaded = Vault(vault_path)
+            self.assertTrue(reloaded.chrome_sync_enabled)
+            self.assertEqual(reloaded.chrome_sync_port, 19123)
+
+            # Invalid ports fall back cleanly to 18423
+            bad_path = Path(tmp) / "bad_port.json"
+            bad_path.write_text('{"chrome_sync_port": 99999, "accounts": []}', encoding="utf-8")
+            self.assertEqual(Vault(bad_path).chrome_sync_port, 18423)
+            bad_path.write_text('{"chrome_sync_port": 0, "accounts": []}', encoding="utf-8")
+            self.assertEqual(Vault(bad_path).chrome_sync_port, 18423)
+
+            # Corrupted/foreign DPAPI token regenerates cleanly instead of crashing startup
+            reloaded.chrome_sync_token_b64 = "not-valid-dpapi!!!"
+            regen = reloaded.get_or_create_chrome_sync_token()
+            self.assertEqual(len(regen), 64)
+            self.assertNotEqual(regen, t1)
+            self.assertEqual(Vault(vault_path).get_or_create_chrome_sync_token(), regen)
+
 
 if __name__ == "__main__":
     unittest.main()

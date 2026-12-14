@@ -5,6 +5,7 @@ import base64
 import csv
 import json
 import os
+import secrets
 import tempfile
 import uuid
 from dataclasses import asdict, dataclass
@@ -13,6 +14,15 @@ from pathlib import Path
 from . import dpapi
 
 DEFAULT_TMAC_PATH = r"C:\Program Files (x86)\Technitium\TMACv6.0\TMAC.exe"
+DEFAULT_CHROME_SYNC_PORT = 18423
+
+
+def _valid_port(raw: object) -> int:
+    try:
+        port = int(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return DEFAULT_CHROME_SYNC_PORT
+    return port if 1024 <= port <= 65535 else DEFAULT_CHROME_SYNC_PORT
 
 
 @dataclass
@@ -41,6 +51,9 @@ class Vault:
         self.sfx_enabled: bool = True
         self.tmac_enabled: bool = True
         self.log_height: int = 142
+        self.chrome_sync_enabled: bool = False
+        self.chrome_sync_port: int = DEFAULT_CHROME_SYNC_PORT
+        self.chrome_sync_token_b64: str = ""
         self.active_account_id: str | None = None
         self.active_account_ids: list[str] = []
         self._accounts: list[Account] = []
@@ -60,6 +73,9 @@ class Vault:
             self.log_height = max(96, int(data.get("log_height") or 142))
         except (TypeError, ValueError):
             self.log_height = 142
+        self.chrome_sync_enabled = bool(data.get("chrome_sync_enabled", False))
+        self.chrome_sync_port = _valid_port(data.get("chrome_sync_port", DEFAULT_CHROME_SYNC_PORT))
+        self.chrome_sync_token_b64 = str(data.get("chrome_sync_token_b64") or "")
         raw_ids = data.get("active_account_ids")
         if isinstance(raw_ids, list):
             seen_ids: list[str] = []
@@ -94,6 +110,9 @@ class Vault:
             "sfx_enabled": bool(self.sfx_enabled),
             "tmac_enabled": bool(self.tmac_enabled),
             "log_height": int(self.log_height),
+            "chrome_sync_enabled": bool(self.chrome_sync_enabled),
+            "chrome_sync_port": _valid_port(self.chrome_sync_port),
+            "chrome_sync_token_b64": self.chrome_sync_token_b64,
             "active_account_id": self.active_account_id,
             "active_account_ids": list(self.active_account_ids),
             "accounts": [asdict(acc) for acc in self._accounts],
@@ -113,6 +132,17 @@ class Vault:
 
     def list_accounts(self) -> list[Account]:
         return list(self._accounts)
+
+    def get_or_create_chrome_sync_token(self) -> str:
+        if self.chrome_sync_token_b64:
+            try:
+                return dpapi.unprotect(base64.b64decode(self.chrome_sync_token_b64)).decode("utf-8")
+            except (OSError, ValueError):
+                pass
+        token = secrets.token_hex(32)
+        self.chrome_sync_token_b64 = base64.b64encode(dpapi.protect(token.encode("utf-8"))).decode("ascii")
+        self.save()
+        return token
 
     def _find(self, account_id: str) -> Account:
         for acc in self._accounts:
